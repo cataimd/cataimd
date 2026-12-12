@@ -1,0 +1,25 @@
+[versions]
+agp = "8.13.2"
+kotlin = "2.3.0"
+composeBom = "2025.04.01"
+activityCompose = "1.10.1"
+coreKtx = "1.15.0"
+documentfile = "1.0.1"
+collectionsImmutable = "0.5.2"
+mochi = "0.4.0-SNAPSHOT"
+
+[libraries]
+androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
+androidx-compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
+androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
+androidx-compose-foundation = { group = "androidx.compose.foundation", name = "foundation" }
+androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
+kotlinx-collections-immutable = { group = "org.jetbrains.kotlinx", name = "kotlinx-collections-immutable", version.ref = "collectionsImmutable" }
+mochi-compose = { group = "io.github.feice11", name = "mochi-compose", version.ref = "mochi" }
+mochi-icons = { group = "io.github.feice11", name = "mochi-icons", version.ref = "mochi" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
