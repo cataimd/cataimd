@@ -68,7 +68,7 @@ cataimd 是一个类似 Obsidian 的手机端笔记应用，但更轻、更简�
 
 ## 下载
 
-当前仓库先公开**源码**，安装包（APK）后续再放到 Releases 页面，届时直接下载安装即可。
+应用还在开发中，安装包（APK）后续会放到 Releases 页面，届时直接下载安装即可。
 
 - 系统要求：Android 8.0（API 26）及以上
 - 首次打开需要**选一个文件夹**作为笔记仓库（建议新建一个空文件夹，例如 `Documents/cataimd`）
@@ -100,58 +100,10 @@ cataimd 是一个类似 Obsidian 的手机端笔记应用，但更轻、更简�
 | 项目 | 说明 |
 | --- | --- |
 | 语言 | Kotlin |
-| UI | Jetpack Compose，组件库 [mochi-compose](https://github.com/feice11/mochi-compose) |
+| UI | Jetpack Compose，组件库 mochi-compose |
 | 存储 | 系统 SAF（Storage Access Framework）+ DocumentFile，直接读写 `.md` |
 | Markdown 渲染 | 自己手写的块级 + 行内解析器，不依赖第三方渲染库 |
 | 最低版本 | minSdk 26 / targetSdk 36 |
-
-项目结构（`app/src/main/java/com/catnote/notes/`）：
-
-```
-MainActivity.kt      应用入口、崩溃日志兜底
-CatNoteApp.kt        主题装配、页面路由、底部标签
-Theme.kt             手写黑白灰阶主题
-Data.kt              偏好设置、笔记仓库、回收站、系统分享
-Ai.kt                AI 网络层（OpenAI 兼容格式）
-ChatStore.kt         AI 历史对话本地存取
-Backup.kt            zip 备份导出 / 导入、WebDAV 上传下载
-MarkdownView.kt      Markdown 渲染器
-MindMap.kt           思维导图渲染
-GraphScreen.kt       笔记关系图谱
-RelatedNotes.kt      相关笔记推荐
-Table.kt             Markdown 表格可视化编辑
-TocSheet.kt          文章目录面板
-ProofSheet.kt        设定校对面板
-NotesScreen.kt       笔记主页（分类 / 列表 / 搜索）
-EditorScreen.kt      编辑器（阅读 + 编辑 + 格式工具栏 + 撤销重做）
-NewNoteScreen.kt     新建笔记页
-AiScreen.kt          AI 助手页
-ProvidersScreen.kt   AI 服务商选择页
-WebDavProvidersScreen.kt  WebDAV 网盘选择页
-SettingsScreen.kt    设置页
-ImportScreen.kt      导入页
-TrashScreen.kt       回收站
-AboutScreen.kt       关于页
-ShareReceiver.kt     系统分享接收
-GlassPage.kt         页面容器与毛玻璃
-```
-
----
-
-## 自己编译
-
-需要 JDK 17、Android SDK（compileSdk 36）。
-
-```bash
-# 1. 先装 UI 组件库到本地 Maven
-git clone --depth 1 https://github.com/feice11/mochi-compose.git
-cd mochi-compose && ./gradlew :mochi-compose:publishToMavenLocal
-
-# 2. 编译应用
-cd cataimd
-./gradlew :app:assembleRelease
-# 产物：app/build/outputs/apk/release/app-release.apk
-```
 
 ---
 
