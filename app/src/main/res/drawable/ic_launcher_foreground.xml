@@ -1,0 +1,30 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 白色便签纸 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M36,34 Q36,27 43,27 L63,27 L72,36 L72,74 Q72,81 65,81 L43,81 Q36,81 36,74 Z" />
+    <!-- 折角 -->
+    <path
+        android:fillColor="#D9D9D9"
+        android:pathData="M63,27 L72,36 L63,36 Z" />
+    <!-- 文字行 -->
+    <path
+        android:strokeColor="#808080"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M47,50 L68,50" />
+    <path
+        android:strokeColor="#808080"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M47,59 L68,59" />
+    <path
+        android:strokeColor="#808080"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M47,68 L62,68" />
+</vector>
