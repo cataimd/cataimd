@@ -103,6 +103,8 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
         val editorTarget = remember { mutableStateOf<EditorTarget?>(null) }
         val notesRefresh = remember { mutableIntStateOf(0) }
         val context = LocalContext.current
+        // 保存在 CatNoteApp 这一层：分享弹窗收起后协程还活着，写文件不会被取消
+        val scope = rememberCoroutineScope()
         val aiDraft = remember { AiSettingsDraft(context) }
         val aiScope = remember { AiScopeDraft() }
         // 编辑器（push 页面）里点「问 AI」：先退回主页，再切到 AI 标签
@@ -135,23 +137,39 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
                 }
             }
             // 系统分享进来的 Markdown/文本：弹分类选择，保存进笔记
-            if (sharedDoc != null) {
-                val cats = remember { mutableStateOf<List<String>?>(null) }
-                LaunchedEffect(sharedDoc) {
+            val doc = sharedDoc
+            if (doc != null) {
+                val cats = remember(doc) { mutableStateOf<List<String>?>(null) }
+                LaunchedEffect(doc) {
                     cats.value = withContext(Dispatchers.IO) { NoteRepository.listCategories(context) }
                 }
                 val list = cats.value
                 if (list != null) {
+                    // 只处理一次：点保存/取消后立即收起弹窗，写文件放后台。
+                    // 否则弹窗停在屏幕上，每点一次「保存」就多存一篇（同名文件会自动加 (1)(2)…）。
+                    var handled by remember(doc) { mutableStateOf(false) }
                     ShareReceiveDialog(
-                        doc = sharedDoc,
+                        doc = doc,
                         categories = list,
                         onDone = { folder ->
-                            val ok = NoteRepository.createDeduped(context, folder, sharedDoc.fileName, sharedDoc.content)
-                            notesRefresh.value++
-                            toast.show(if (ok) "已保存到 ${folder ?: "无分类"}" else "保存失败")
-                            onSharedHandled()
+                            if (!handled) {
+                                handled = true
+                                onSharedHandled()
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.IO) {
+                                        NoteRepository.createDeduped(context, folder, doc.fileName, doc.content)
+                                    }
+                                    notesRefresh.value++
+                                    toast.show(if (ok) "已保存到 ${folder ?: "无分类"}" else "保存失败")
+                                }
+                            }
                         },
-                        onCancel = { onSharedHandled() },
+                        onCancel = {
+                            if (!handled) {
+                                handled = true
+                                onSharedHandled()
+                            }
+                        },
                     )
                 }
             }
