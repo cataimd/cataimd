@@ -15,6 +15,10 @@ local.properties
 captures/
 *.hprof
 
+# Signing keys (never commit)
+*.jks
+*.keystore
+
 # Packaged app artifacts (added to Releases separately)
 *.apk
 *.aab

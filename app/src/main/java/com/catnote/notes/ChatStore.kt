@@ -62,6 +62,12 @@ object ChatStore {
         file(ctx, id).delete()
     }
 
+    /** 清空全部对话：逐条走 delete，连带到私有目录里的图片 / 文件一起清掉。 */
+    fun clearAll(ctx: Context) {
+        dir(ctx).listFiles { f -> f.extension == "json" }.orEmpty()
+            .forEach { f -> delete(ctx, f.nameWithoutExtension) }
+    }
+
     private fun parse(text: String): ChatSession {
         val o = JSONObject(text)
         val arr = o.optJSONArray("messages") ?: JSONArray()

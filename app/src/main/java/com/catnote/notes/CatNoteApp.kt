@@ -10,8 +10,10 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +43,7 @@ import ui.feice.mochi.theme.MochiGlass
 import ui.feice.mochi.theme.MochiGlassStyle
 import ui.feice.mochi.theme.MochiScrollEdge
 import ui.feice.mochi.theme.MochiTheme
+import ui.feice.mochi.theme.MochiTopBarStyle
 import ui.feice.mochi.theme.mochiGlassMaterials
 
 /** 编辑器要打开的目标（新建或已有笔记）。 */
@@ -50,11 +53,44 @@ data class EditorTarget(
     val title: String,
 )
 
-/** 从笔记列表「问 AI」带过来的提问范围，跨标签页共享：单篇笔记 / 分类 / 全部笔记。 */
+/** 从笔记列表「问 AI」带过来的提问范围，跨标签页共享：单篇笔记 / 分类 / 全部笔记 / 中转站。 */
 class AiScopeDraft {
     var noteUri by mutableStateOf<String?>(null)
     var noteTitle by mutableStateOf<String?>(null)
     var category by mutableStateOf<String?>(null)
+
+    // 中转站范围：选中的中转站条目
+    var inboxScope by mutableStateOf(false)
+    var inboxIds by mutableStateOf<Set<String>>(emptySet())
+    // 弹窗里额外勾选的正式笔记 URI（中转站范围下也生效）
+    var selectedNoteUris by mutableStateOf<Set<String>>(emptySet())
+
+    /** 进入中转站范围：选好条目。 */
+    fun setInbox(ids: Set<String>) {
+        inboxScope = true
+        inboxIds = ids
+        noteUri = null
+        noteTitle = null
+        category = null
+        selectedNoteUris = emptySet()
+    }
+
+    /** 离开中转站范围，回到普通笔记范围。 */
+    fun clearInbox() {
+        inboxScope = false
+        inboxIds = emptySet()
+        selectedNoteUris = emptySet()
+    }
+
+    /** 顶栏范围标签文字。 */
+    fun label(): String = when {
+        inboxScope && inboxIds.isNotEmpty() -> "中转站 · ${inboxIds.size} 条"
+        inboxScope -> "中转站"
+        noteUri != null -> noteTitle ?: "当前笔记"
+        category != null -> category!!
+        selectedNoteUris.isNotEmpty() -> "已选 ${selectedNoteUris.size} 篇"
+        else -> "全部笔记"
+    }
 }
 
 /** AI 服务设置草稿：设置页和服务商列表页共用，跨页面修改后点「保存」才写入 Prefs。 */
@@ -72,7 +108,7 @@ class AiSettingsDraft(context: android.content.Context) {
     }
 }
 
-// Dock 栏标签顺序：笔记 / 新建 / AI / 设置
+// Dock 栏标签顺序：笔记 / 新建 / AI / 设置；中转站是笔记主页 push 进来的二级页面，不占 Dock
 private const val TAB_NOTES = 0
 private const val TAB_NEW = 1
 private const val TAB_AI = 2
@@ -80,16 +116,19 @@ private const val TAB_SETTINGS = 3
 
 @Composable
 fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
+    val context = LocalContext.current
     val dark = isSystemInDarkTheme()
+    // 界面字号（设置 › 外观 小/中/大）：只缩放界面文字，笔记正文走 NoteFontSizes
+    val uiFontScale = remember { mutableFloatStateOf(UiFontScale.get(context)) }
     // 厚实玻璃 + 一层同色雾面染色，让模糊更深、更“实”；黑白配色不变。
-    // 顶栏滚动边缘用硬模糊（Frosted）：内容滚进栏下时整块均匀模糊 + 半透明底色，和设置页一致
+    // 顶栏滚动边缘用渐变模糊（GradientBlur）：栏底透明，内容滚进栏下时从透明渐变出半透明底色 + 均匀模糊
     val materials = remember(dark) {
         mochiGlassMaterials(
             MochiGlass(
                 style = MochiGlassStyle.Thick,
                 tint = if (dark) Color.Black.copy(alpha = 0.32f) else Color.White.copy(alpha = 0.32f),
             ),
-            scrollEdge = MochiScrollEdge.Default,
+            scrollEdge = MochiScrollEdge.of(MochiTopBarStyle.GradientBlur),
         )
     }
     // 返回时下层页面几乎不压暗，保证笔记卡片的白色背景清晰可见，文字不会“直接暴露”
@@ -97,23 +136,29 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
     MochiTheme(
         colors = grayscaleMochiScheme(dark),
         materials = materials,
+        textStyles = uiTextStyles(uiFontScale.floatValue),
     ) {
         val nav = rememberMochiNavigator("root")
         val toast = rememberMochiToastState()
         val editorTarget = remember { mutableStateOf<EditorTarget?>(null) }
         val notesRefresh = remember { mutableIntStateOf(0) }
-        val context = LocalContext.current
-        // 保存在 CatNoteApp 这一层：分享弹窗收起后协程还活着，写文件不会被取消
-        val scope = rememberCoroutineScope()
+        // 回收站统一刷新源：分类页「回收站 N 篇」和回收站页列表共用，删除/恢复/清空后都更新它
+        val trashRefresh = remember { mutableIntStateOf(0) }
+        // 中转站正在编辑的草稿 id：中转站列表点一条草稿时设置，编辑页读它
+        val inboxEditId = remember { mutableStateOf<String?>(null) }
+        // 回收站正在预览的那一篇：列表点一条时设置，只读页读它
+        val trashViewItem = remember { mutableStateOf<TrashItem?>(null) }
         val aiDraft = remember { AiSettingsDraft(context) }
         val aiScope = remember { AiScopeDraft() }
         // 编辑器（push 页面）里点「问 AI」：先退回主页，再切到 AI 标签
         val aiTabRequest = remember { mutableStateOf(false) }
+        // AI 历史页点某条对话后带回主页打开：跨 push 页面共享
+        val openChatSessionId = remember { mutableStateOf<String?>(null) }
         ProvideMochiOverscroll {
             // windowGlass=false：返回动画走纯色底，避免毛玻璃转场把下层页面背景“抠掉”、只剩文字
             MochiNavHost(nav, Modifier.fillMaxSize(), spec = navSpec, windowGlass = false) { route ->
                 when (route) {
-                    "root" -> RootTabs(nav, toast, editorTarget, notesRefresh, aiDraft, aiScope, aiTabRequest)
+                    "root" -> RootTabs(nav, toast, editorTarget, notesRefresh, trashRefresh, aiDraft, aiScope, aiTabRequest, openChatSessionId, uiFontScale)
                     "editor" -> EditorScreen(
                         nav, toast, editorTarget.value, notesRefresh, aiScope,
                         onOpenAi = { aiTabRequest.value = true },
@@ -130,46 +175,40 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
                         },
                     )
                     "import" -> ImportScreen(nav, toast, notesRefresh)
-                    "trash" -> TrashScreen(nav, toast, notesRefresh)
+                    "trash" -> TrashScreen(nav, toast, notesRefresh, trashRefresh, trashViewItem)
+                    "trash-reader" -> TrashReaderScreen(nav, toast, trashViewItem.value, notesRefresh, trashRefresh)
+                    "inbox" -> InboxScreen(
+                        nav, toast, notesRefresh, inboxEditId, aiScope,
+                        onOpenAi = { aiTabRequest.value = true },
+                    )
+                    "inbox-editor" -> InboxEditorScreen(
+                        nav, toast, inboxEditId.value, notesRefresh, aiScope,
+                        onOpenAi = { aiTabRequest.value = true },
+                    )
+                    "chat-history" -> ChatHistoryScreen(nav, toast, openChatSessionId)
                     "about" -> AboutScreen(nav)
                     "providers" -> ProvidersScreen(nav, aiDraft)
                     "webdav-providers" -> WebDavProvidersScreen(nav)
                 }
             }
             // 系统分享进来的 Markdown/文本：弹分类选择，保存进笔记
-            val doc = sharedDoc
-            if (doc != null) {
-                val cats = remember(doc) { mutableStateOf<List<String>?>(null) }
-                LaunchedEffect(doc) {
+            if (sharedDoc != null) {
+                val cats = remember { mutableStateOf<List<String>?>(null) }
+                LaunchedEffect(sharedDoc) {
                     cats.value = withContext(Dispatchers.IO) { NoteRepository.listCategories(context) }
                 }
                 val list = cats.value
                 if (list != null) {
-                    // 只处理一次：点保存/取消后立即收起弹窗，写文件放后台。
-                    // 否则弹窗停在屏幕上，每点一次「保存」就多存一篇（同名文件会自动加 (1)(2)…）。
-                    var handled by remember(doc) { mutableStateOf(false) }
                     ShareReceiveDialog(
-                        doc = doc,
+                        doc = sharedDoc,
                         categories = list,
                         onDone = { folder ->
-                            if (!handled) {
-                                handled = true
-                                onSharedHandled()
-                                scope.launch {
-                                    val ok = withContext(Dispatchers.IO) {
-                                        NoteRepository.createDeduped(context, folder, doc.fileName, doc.content)
-                                    }
-                                    notesRefresh.value++
-                                    toast.show(if (ok) "已保存到 ${folder ?: "无分类"}" else "保存失败")
-                                }
-                            }
+                            val ok = NoteRepository.createDeduped(context, folder, sharedDoc.fileName, sharedDoc.content)
+                            notesRefresh.value++
+                            toast.show(if (ok) "已保存到 ${folder ?: "无分类"}" else "保存失败")
+                            onSharedHandled()
                         },
-                        onCancel = {
-                            if (!handled) {
-                                handled = true
-                                onSharedHandled()
-                            }
-                        },
+                        onCancel = { onSharedHandled() },
                     )
                 }
             }
@@ -184,9 +223,12 @@ private fun RootTabs(
     toast: MochiToastState,
     editorTarget: MutableState<EditorTarget?>,
     notesRefresh: MutableState<Int>,
+    trashRefresh: MutableState<Int>,
     aiDraft: AiSettingsDraft,
     aiScope: AiScopeDraft,
     aiTabRequest: MutableState<Boolean>,
+    openChatSessionId: MutableState<String?>,
+    uiFontScale: MutableFloatState,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -210,7 +252,7 @@ private fun RootTabs(
                     MochiLucideIcon("square-pen", tint = tint)
                 },
             ),
-            // AI 和设置原先用的 sparkles/settings 在空心状态下看着也是实心，换成空心感一致的图标；
+            // AI 原先用的 sparkles 在空心状态下看着也是实心，换成空心感一致的 bot；
             // 四个图标都遵循「选中实心、未选中空心」
             MochiTabItem(
                 label = "AI",
@@ -265,6 +307,18 @@ private fun RootTabs(
             draft.reset()
         }
     }
+
+    // 中转站保存：新建页选「存到中转站」时调用，写文件后回列表
+    val saveToInbox: (String, String, String?) -> Unit = { title, body, category ->
+        scope.launch {
+            val item = withContext(Dispatchers.IO) {
+                InboxStore.newItem(title, body, category)
+            }
+            withContext(Dispatchers.IO) { InboxStore.save(context, item) }
+            toast.show("已存到中转站")
+        }
+    }
+
     LaunchedEffect(tabState.selectedIndex) {
         if (tabState.selectedIndex == TAB_NEW) {
             draft.reset()
@@ -278,6 +332,8 @@ private fun RootTabs(
         state = tabState,
         // 关掉左右滑切标签：不然会抢走工具栏的横向滚动手势，格式按钮划不动
         swipeBetweenTabs = false,
+        // 滚动时不把标签栏缩成小圆，始终保持展开
+        collapseOnScroll = false,
     ) { index ->
         when (index) {
             TAB_NOTES -> NotesTab(
@@ -285,6 +341,7 @@ private fun RootTabs(
                 toast = toast,
                 editorTarget = editorTarget,
                 notesRefresh = notesRefresh,
+                trashRefresh = trashRefresh,
                 aiScope = aiScope,
                 onOpenSettings = { tabState.select(TAB_SETTINGS) },
                 onOpenAi = { tabState.select(TAB_AI) },
@@ -296,6 +353,7 @@ private fun RootTabs(
                     saveDraft()
                     tabState.select(TAB_NOTES)
                 },
+                onSaveInbox = saveToInbox,
             )
             TAB_AI -> AiTab(
                 nav = nav,
@@ -303,8 +361,9 @@ private fun RootTabs(
                 editorTarget = editorTarget,
                 aiScope = aiScope,
                 onOpenSettings = { tabState.select(TAB_SETTINGS) },
+                openChatSessionId = openChatSessionId,
             )
-            else -> SettingsScreen(nav, toast, editorTarget, aiDraft)
+            else -> SettingsScreen(nav, toast, editorTarget, aiDraft, uiFontScale)
         }
     }
 }

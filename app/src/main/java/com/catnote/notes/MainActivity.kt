@@ -11,31 +11,25 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.runtime.mutableStateOf
 import ui.feice.mochi.utils.mochiEnableEdgeToEdge
 import java.io.PrintWriter
 import java.io.StringWriter
 
 class MainActivity : ComponentActivity() {
 
-    /**
-     * 系统分享进来的文件，交给 Compose 弹「存到分类」。
-     * 必须用 Compose 状态托管：普通字段变了不会触发重组，弹窗就永远关不掉，
-     * 每点一次「保存」还会再写一篇笔记。
-     */
-    private val pendingShare = mutableStateOf<SharedDoc?>(null)
+    /** 系统分享进来的文件，交给 Compose 弹「存到分类」。 */
+    private var sharedDoc: SharedDoc? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         mochiEnableEdgeToEdge()
         super.onCreate(savedInstanceState)
         installCrashLogger()
-        pendingShare.value = parseSharedDoc(this, intent)
-        if (intent?.action == Intent.ACTION_SEND && pendingShare.value == null) {
+        sharedDoc = parseSharedDoc(this, intent)
+        if (intent?.action == Intent.ACTION_SEND && sharedDoc == null) {
             android.widget.Toast.makeText(this, "没有读取到这个文件的内容", android.widget.Toast.LENGTH_LONG).show()
         }
-        // 在组合里读 pendingShare.value：保存/取消把它置空时界面会重组，弹窗才会真正消失
         setContent {
-            CatNoteApp(pendingShare.value) { pendingShare.value = null }
+            CatNoteApp(sharedDoc) { sharedDoc = null }
         }
         // 等界面起来后再检查上次是否崩过，避免弹窗抢在首帧前
         window.decorView.post { showLastCrashIfAny() }
@@ -44,7 +38,6 @@ class MainActivity : ComponentActivity() {
     // launchMode=singleTask：App 已在后台时再被分享，走这里
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
         val doc = parseSharedDoc(this, intent)
         if (doc == null) {
             if (intent.action == Intent.ACTION_SEND) {
@@ -52,8 +45,9 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        // 只更新状态，不重建整棵界面：当前页面不会被重置，弹窗也能随保存/取消正常关闭
-        pendingShare.value = doc
+        setContent {
+            CatNoteApp(doc) { sharedDoc = null }
+        }
     }
 
     private fun installCrashLogger() {

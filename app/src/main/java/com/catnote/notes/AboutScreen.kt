@@ -6,17 +6,12 @@ package com.catnote.notes
  */
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,33 +23,25 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.navigation.MochiBackButton
+import ui.feice.mochi.navigation.MochiCompactTitleScaffold
 import ui.feice.mochi.navigation.MochiNavigator
-import ui.feice.mochi.effect.mask.mochiScrollEdgeBlur
-import ui.feice.mochi.navigation.MochiTitleBar
 import ui.feice.mochi.shape.MochiRoundedRectangle
-import ui.feice.mochi.theme.MochiDefaults
 import ui.feice.mochi.theme.MochiTheme
 
 @Composable
 fun AboutScreen(nav: MochiNavigator) {
     val uriHandler = LocalUriHandler.current
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(MochiDefaults.groupedBackground()),
+    MochiCompactTitleScaffold(
+        title = "关于",
+        navigationIcon = { MochiBackButton(onClick = { nav.pop() }) },
     ) {
-        // 介绍文字 + 赞赏码，整页可滚动；顶栏浮在上面，滚进栏下的内容透出渐变模糊
         Column(
-            Modifier
-                .fillMaxSize()
-                .mochiScrollEdgeBlur(titleBarBottom())
-                .verticalScroll(rememberScrollState())
-                .padding(start = 24.dp, end = 24.dp, top = titleBarBottom()),
+            Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.height(32.dp))
             Text(
-                "cataimd",
+                "catnote",
                 style = MochiTheme.textStyles.headlineMedium,
                 color = MochiTheme.colorScheme.onSurface,
             )
@@ -106,12 +93,5 @@ fun AboutScreen(nav: MochiNavigator) {
             )
             Spacer(Modifier.height(32.dp))
         }
-
-        // 顶栏最后画，浮在内容上面
-        MochiTitleBar(
-            title = "关于",
-            background = MochiDefaults.groupedBackground(),
-            navigationIcon = { MochiBackButton(onClick = { nav.pop() }) },
-        )
     }
 }
