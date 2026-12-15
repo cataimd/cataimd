@@ -994,7 +994,28 @@ fun EditorScreen(
                         )
                     },
                     actions = {
-                        MochiBarButton("编辑", onClick = { preview = false })
+                        if (moreItems.isNotEmpty()) {
+                            // 阅读模式的「更多」：目录 / 字体 / 设定校对 / 相关笔记 / 字数统计 / 问 AI / 删除
+                            MochiIconDropdown(
+                                expanded = moreOpen,
+                                onExpandedChange = { moreOpen = it },
+                                items = moreItems,
+                                onItemClick = {},
+                                size = MochiButtonDefaults.BarItemSize,
+                                barGlass = true,
+                                colors = MochiDropdownDefaults.dropdownColors(
+                                    buttonColor = MochiButtonDefaults.barColors().container,
+                                    buttonContentColor = MochiButtonDefaults.barColors().content,
+                                    panelColor = if (MochiTheme.colorScheme.isDark) {
+                                        MochiTheme.colorScheme.surfaceContainerHighest
+                                    } else {
+                                        Color.White
+                                    },
+                                ),
+                            ) {
+                                MochiLucideIcon("ellipsis", size = 22.dp, contentDescription = "更多")
+                            }
+                        }
                     },
                 ) {
                     MarkdownReaderItems(
@@ -1133,6 +1154,15 @@ fun EditorScreen(
                     attachOpen = attachOpen,
                     onAttachOpenChange = { attachOpen = it },
                     modifier = Modifier.align(Alignment.BottomCenter),
+                )
+            } else {
+                // 标题脚手架只接受 String 标题，阅读模式的「编辑」用浮层放回顶栏正中间
+                MochiBarButton(
+                    "编辑",
+                    onClick = { preview = false },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding(),
                 )
             }
         }
