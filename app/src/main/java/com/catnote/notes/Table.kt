@@ -316,7 +316,7 @@ fun TableEditor(
                             ),
                         )
                     }
-                    MochiContextMenu(items = menuItems) {
+                    MochiContextMenu(items = menuItems, blurBackdrop = false) {
                         Box(
                             Modifier
                                 .width(104.dp)
@@ -361,7 +361,7 @@ fun TableEditor(
                             ),
                         )
                     }
-                    MochiContextMenu(items = rowMenu) {
+                    MochiContextMenu(items = rowMenu, blurBackdrop = false) {
                         Box(
                             Modifier
                                 .size(34.dp, 40.dp),

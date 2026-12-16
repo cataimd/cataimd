@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -466,15 +467,18 @@ fun AiTab(
     GlassPage {
         Box(Modifier.fillMaxSize()) {
             MochiLazyCompactTitleScaffold(
-                title = "AI",
+                title = "",
                 listState = listState,
                 navigationIcon = {
-                    MochiBarIconButton(onClick = { nav.push("chat-history") }) {
+                    MochiBarIconButton(
+                        onClick = { nav.push("chat-history") },
+                        navId = "ai.history",
+                        contentKey = "history",
+                    ) {
                         MochiLucideIcon("equal", size = 22.dp, contentDescription = "历史对话")
                     }
                 },
                 actions = {
-                    MochiBarButton(aiScope.label(), onClick = { showContentPicker = true })
                     MochiBarIconButton(onClick = { newChat() }) {
                         MochiLucideIcon("plus", size = 22.dp, contentDescription = "新建对话")
                     }
@@ -529,6 +533,14 @@ fun AiTab(
                     }
                 }
             }
+            // 标题脚手架只接受 String 标题：去掉「AI」标题，把提问范围胶囊用浮层放在正中
+            MochiBarButton(
+                aiScope.label(),
+                onClick = { showContentPicker = true },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding(),
+            )
         }
 
         // 底部输入坞
@@ -671,12 +683,7 @@ fun AiTab(
                                 title = n.title,
                                 subtitle = n.folder.ifBlank { "无分类" },
                                 leading = {
-                                    val tint = CategoryColors.get(context, n.folder)
-                                    if (tint != null) {
-                                        MochiLucideIcon("folder", style = MochiIconStyle.Filled, tint = tint)
-                                    } else {
-                                        MochiLucideIcon("file-text")
-                                    }
+                                    MochiLucideIcon(if (n.folder.isNotBlank()) "folder" else "file-text")
                                 },
                                 trailing = { MochiCheckbox(checked = n.uri in selNotes, onCheckedChange = null) },
                                 onClick = {
@@ -691,14 +698,7 @@ fun AiTab(
                             MochiListRow(
                                 title = c,
                                 subtitle = "${inCat.size} 篇",
-                                leading = {
-                                    val tint = CategoryColors.get(context, c)
-                                    if (tint != null) {
-                                        MochiLucideIcon("folder", style = MochiIconStyle.Filled, tint = tint)
-                                    } else {
-                                        MochiLucideIcon("folder")
-                                    }
-                                },
+                                leading = { MochiLucideIcon("folder") },
                                 trailing = { MochiCheckbox(checked = catSelected, onCheckedChange = null) },
                                 onClick = {
                                     selNotes = if (catSelected) selNotes - catUris else selNotes + catUris
@@ -739,14 +739,7 @@ fun AiTab(
                         categories.forEach { c ->
                             MochiListRow(
                                 title = c,
-                                leading = {
-                                    val tint = CategoryColors.get(context, c)
-                                    if (tint != null) {
-                                        MochiLucideIcon("folder", style = MochiIconStyle.Filled, tint = tint)
-                                    } else {
-                                        MochiLucideIcon("folder")
-                                    }
-                                },
+                                leading = { MochiLucideIcon("folder") },
                                 onClick = {
                                     val title = text.lineSequence().firstOrNull { it.isNotBlank() }
                                         ?.removePrefix("#")?.trim()?.take(24) ?: "AI 回复"

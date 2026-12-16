@@ -39,6 +39,16 @@ object Prefs {
     fun setTreeUri(ctx: Context, uri: String?) =
         sp(ctx).edit().putString("tree_uri", uri).apply()
 
+    /** 中转站入口默认放笔记页右上角；外观里可改回分类列表里的原位。 */
+    fun getInboxEntryTop(ctx: Context): Boolean = sp(ctx).getBoolean("inbox_entry_top", true)
+    fun setInboxEntryTop(ctx: Context, v: Boolean) =
+        sp(ctx).edit().putBoolean("inbox_entry_top", v).apply()
+
+    /** 回收站入口默认也放右上角；外观里可单独改回列表。 */
+    fun getTrashEntryTop(ctx: Context): Boolean = sp(ctx).getBoolean("trash_entry_top", true)
+    fun setTrashEntryTop(ctx: Context, v: Boolean) =
+        sp(ctx).edit().putBoolean("trash_entry_top", v).apply()
+
     fun getImportTreeUri(ctx: Context): String? = sp(ctx).getString("import_tree_uri", null)
     fun setImportTreeUri(ctx: Context, uri: String?) =
         sp(ctx).edit().putString("import_tree_uri", uri).apply()
@@ -98,6 +108,64 @@ object Prefs {
 
     fun getWebDavPass(ctx: Context): String = sp(ctx).getString("webdav_pass", "") ?: ""
     fun setWebDavPass(ctx: Context, v: String) = sp(ctx).edit().putString("webdav_pass", v).apply()
+
+    // ── 分类自定义顺序 ──
+    fun getCategoryOrder(ctx: Context): List<String> {
+        val raw = sp(ctx).getString("category_order", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val name = arr.optString(i)
+                    if (name.isNotBlank()) add(name)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun setCategoryOrder(ctx: Context, order: List<String>) {
+        sp(ctx).edit().putString("category_order", JSONArray(order).toString()).apply()
+    }
+}
+
+/** 分类的手动顺序：只有用户移动过分类后才写入偏好；没移动时保持按名称排序。 */
+object CategoryOrder {
+    fun move(ctx: Context, displayed: List<String>, name: String, delta: Int): Boolean {
+        val from = displayed.indexOf(name)
+        if (from < 0) return false
+        val to = from + delta
+        if (to !in displayed.indices) return false
+        val next = displayed.toMutableList()
+        val moved = next.removeAt(from)
+        next.add(to, moved)
+        Prefs.setCategoryOrder(ctx, next)
+        return true
+    }
+
+    fun rename(ctx: Context, oldName: String, newName: String) {
+        val order = Prefs.getCategoryOrder(ctx)
+        if (oldName in order) {
+            Prefs.setCategoryOrder(ctx, order.map { if (it == oldName) newName else it })
+        }
+    }
+
+    fun remove(ctx: Context, name: String) {
+        val order = Prefs.getCategoryOrder(ctx)
+        if (name in order) Prefs.setCategoryOrder(ctx, order.filter { it != name })
+    }
+
+    /** 新建分类排在最后；已有自定义顺序时直接追加，没有时建立一份当前顺序。 */
+    fun appendNew(ctx: Context, name: String) {
+        val saved = Prefs.getCategoryOrder(ctx)
+        if (saved.isNotEmpty()) {
+            if (name !in saved) Prefs.setCategoryOrder(ctx, saved + name)
+            return
+        }
+        val all = NoteRepository.listCategories(ctx)
+        if (name in all) {
+            Prefs.setCategoryOrder(ctx, all.filter { it != name } + name)
+        }
+    }
 }
 
 /** 基于 SAF（用户自选目录）的本地文件仓库，所有笔记都是 .md。 */
@@ -148,7 +216,18 @@ object NoteRepository {
 
     fun listCategories(ctx: Context): List<String> {
         val root = rootFolder(ctx) ?: return emptyList()
-        return root.listFiles().filter { it.isDirectory }.mapNotNull { it.name }.sorted()
+        val names = root.listFiles().filter { it.isDirectory }.mapNotNull { it.name }
+        val order = Prefs.getCategoryOrder(ctx)
+        if (order.isEmpty()) return names.sorted()
+        val rank = order.withIndex().associate { it.value to it.index }
+        return names.sortedWith(compareBy<String>({ rank[it] ?: Int.MAX_VALUE }, { it }))
+    }
+
+    /** 单篇笔记文件的最后修改时间，供阅读页「笔记信息」显示。 */
+    fun lastModified(ctx: Context, uri: String): Long = try {
+        DocumentFile.fromSingleUri(ctx, Uri.parse(uri))?.lastModified() ?: 0L
+    } catch (e: Exception) {
+        0L
     }
 
     fun read(ctx: Context, uri: String): String = try {

@@ -1,3 +1,5 @@
+@file:Suppress("INVISIBLE_MEMBER", "INVISIBLE_REFERENCE")
+
 package com.catnote.notes
 
 /**
@@ -31,6 +33,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -38,6 +41,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
@@ -50,14 +54,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -85,12 +88,16 @@ import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.text.TextLayoutResult
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toPersistentList
 import ui.feice.mochi.basic.MochiBarButton
 import ui.feice.mochi.basic.MochiBarGroup
-import ui.feice.mochi.basic.MochiBarGroupDropdownItem
 import ui.feice.mochi.basic.MochiBarGroupItem
 import ui.feice.mochi.basic.MochiBarIconButton
 import ui.feice.mochi.basic.MochiBottomToolbar
@@ -101,22 +108,26 @@ import ui.feice.mochi.basic.MochiDialog
 import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiDialogTextField
+import ui.feice.mochi.basic.MochiDropdown
 import ui.feice.mochi.basic.MochiDropdownDefaults
 import ui.feice.mochi.basic.MochiIconDropdown
+import ui.feice.mochi.basic.MochiPopoverBox
+import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.MochiAlign
 import ui.feice.mochi.basic.MochiOpenMode
+import ui.feice.mochi.basic.MochiPressStyle
 import ui.feice.mochi.basic.MochiTrigger
 import ui.feice.mochi.navigation.LocalMochiBottomBarInset
 import ui.feice.mochi.basic.MochiItem
-import ui.feice.mochi.basic.MochiPopoverBox
 import ui.feice.mochi.basic.MochiSlider
 import ui.feice.mochi.basic.MochiStepper
 import ui.feice.mochi.basic.MochiToastState
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.basic.rememberMochiSheetState
 import ui.feice.mochi.effect.glass.MochiBackdrop
-import ui.feice.mochi.effect.glass.MochiGlassSurface
 import ui.feice.mochi.effect.glass.rememberMochiBackdrop
+import ui.feice.mochi.effect.glass.mochiBottomBackdropSource
+import ui.feice.mochi.effect.glass.LocalMochiBackdrop
 import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.navigation.MochiBackButton
 import ui.feice.mochi.navigation.MochiCompactTitleScaffold
@@ -126,6 +137,17 @@ import ui.feice.mochi.navigation.MochiTitleBar
 import ui.feice.mochi.navigation.MochiTitleBarDefaults
 import ui.feice.mochi.theme.MochiDefaults
 import ui.feice.mochi.theme.MochiTheme
+import ui.feice.mochi.theme.MochiGlassStyle
+import ui.feice.mochi.theme.MochiGlass
+import ui.feice.mochi.theme.MochiMaterialsScope
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private fun formatNoteTime(ts: Long): String {
+    if (ts <= 0L) return "未知"
+    return SimpleDateFormat("yyyy年M月d日 HH:mm", Locale.getDefault()).format(Date(ts))
+}
 
 /** 顶栏底部离屏幕顶的距离：状态栏 + 栏高。滚动内容加滚动边缘模糊时用（各页面共用）。 */
 @Composable
@@ -267,6 +289,150 @@ private fun toggleOrderedList(tf: TextFieldValue): TextFieldValue {
     val t = text.substring(0, lineStart) + newRegion + text.substring(lineEnd)
     return TextFieldValue(t, TextRange(lineStart, lineStart + newRegion.length))
 }
+/** 阅读视图点待办勾选框：只翻转这一行的 `[ ]` / `[x]`，不改其他内容。 */
+private fun toggleTaskLine(tf: TextFieldValue, lineIndex: Int): TextFieldValue? {
+    val lines = tf.text.split("\n").toMutableList()
+    if (lineIndex !in lines.indices) return null
+    val line = lines[lineIndex]
+    val m = Regex("""^(\s*[-*+]\s+\[)([ xX])(\].*)$""").find(line) ?: return null
+    val next = if (m.groupValues[2].equals("x", ignoreCase = true)) " " else "x"
+    lines[lineIndex] = m.groupValues[1] + next + m.groupValues[3]
+    return TextFieldValue(lines.joinToString("\n"), tf.selection, tf.composition)
+}
+
+/** Markdown 的块级样式；正文和列表/标题/引用互斥，代码块单独处理。 */
+private enum class MdBlockStyle {
+    Body, H1, H2, H3, Bullet, Ordered, Todo, Quote, Code,
+}
+
+private val BLOCK_MARKER_RE = Regex("""^(\s*)(#{1,6}\s+|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+\.\s+|>\s?)""")
+
+private fun stripBlockMarkers(line: String): String {
+    var out = line
+    while (true) {
+        val m = BLOCK_MARKER_RE.find(out) ?: break
+        out = m.groupValues[1] + out.substring(m.range.last + 1)
+    }
+    return out
+}
+
+private fun detectBlockStyleLine(line: String): MdBlockStyle? {
+    val s = line.trimStart()
+    if (s.isEmpty()) return null
+    if (Regex("""^#{1}\s""").containsMatchIn(s)) return MdBlockStyle.H1
+    if (Regex("""^#{2}\s""").containsMatchIn(s)) return MdBlockStyle.H2
+    if (Regex("""^#{3,6}\s""").containsMatchIn(s)) return MdBlockStyle.H3
+    if (Regex("""^[-*+]\s+\[[ xX]\]\s+""").containsMatchIn(s)) return MdBlockStyle.Todo
+    if (Regex("""^\d+\.\s+""").containsMatchIn(s)) return MdBlockStyle.Ordered
+    if (s.startsWith(">")) return MdBlockStyle.Quote
+    if (Regex("""^[-*+]\s+""").containsMatchIn(s)) return MdBlockStyle.Bullet
+    return MdBlockStyle.Body
+}
+
+private fun selectedLineRange(text: String, selection: TextRange): IntRange {
+    val min = selection.min.coerceIn(0, text.length)
+    val max = selection.max.coerceIn(0, text.length)
+    val start = if (min == 0) 0 else {
+        val nl = text.lastIndexOf('\n', (min - 1).coerceAtLeast(0))
+        if (nl < 0) 0 else nl + 1
+    }
+    var end = text.indexOf('\n', (max - 1).coerceAtLeast(min))
+    if (end < 0) end = text.length
+    return start..end
+}
+
+private fun detectBlockStyle(tf: TextFieldValue): MdBlockStyle {
+    val text = tf.text
+    if (text.isEmpty()) return MdBlockStyle.Body
+    val lines = text.split("\n")
+    val lineIndex = text.substring(0, tf.selection.min.coerceIn(0, text.length)).count { it == '\n' }
+    if (lineIndex !in lines.indices) return MdBlockStyle.Body
+    if (lines[lineIndex].trimStart().startsWith("```")) return MdBlockStyle.Code
+    var inCode = false
+    for (i in 0 until lineIndex) {
+        if (lines[i].trimStart().startsWith("```")) inCode = !inCode
+    }
+    if (inCode) return MdBlockStyle.Code
+    return detectBlockStyleLine(lines[lineIndex]) ?: MdBlockStyle.Body
+}
+
+private fun applyBlockStyle(tf: TextFieldValue, target: MdBlockStyle): TextFieldValue {
+    if (target == MdBlockStyle.Code) return toggleCodeBlock(tf)
+    val text = tf.text
+    if (text.isEmpty()) {
+        val prefix = when (target) {
+            MdBlockStyle.H1 -> "# "
+            MdBlockStyle.H2 -> "## "
+            MdBlockStyle.H3 -> "### "
+            MdBlockStyle.Bullet -> "- "
+            MdBlockStyle.Ordered -> "1. "
+            MdBlockStyle.Todo -> "- [ ] "
+            MdBlockStyle.Quote -> "> "
+            else -> ""
+        }
+        return if (prefix.isEmpty()) tf else TextFieldValue(prefix, TextRange(prefix.length))
+    }
+    val range = selectedLineRange(text, tf.selection)
+    val lines = text.substring(range.first, range.last).split("\n")
+    val nonBlank = lines.filter { it.isNotBlank() }
+    val allTarget = nonBlank.isNotEmpty() && nonBlank.all { detectBlockStyleLine(it) == target }
+    val effective = if (allTarget && target != MdBlockStyle.Body) MdBlockStyle.Body else target
+    val blankLinePrefix = when (effective) {
+        MdBlockStyle.H1 -> "# "
+        MdBlockStyle.H2 -> "## "
+        MdBlockStyle.H3 -> "### "
+        MdBlockStyle.Bullet -> "- "
+        MdBlockStyle.Ordered -> "1. "
+        MdBlockStyle.Todo -> "- [ ] "
+        MdBlockStyle.Quote -> "> "
+        else -> ""
+    }
+    var ordered = 0
+    val newRegion = if (nonBlank.isEmpty() && effective != MdBlockStyle.Body) {
+        lines.mapIndexed { index, line -> if (index == 0) blankLinePrefix + line else line }
+            .joinToString("\n")
+    } else {
+        lines.joinToString("\n") { line ->
+            if (line.isBlank()) {
+                line
+            } else {
+                val base = stripBlockMarkers(line)
+                when (effective) {
+                    MdBlockStyle.H1 -> "# $base"
+                    MdBlockStyle.H2 -> "## $base"
+                    MdBlockStyle.H3 -> "### $base"
+                    MdBlockStyle.Bullet -> "- $base"
+                    MdBlockStyle.Ordered -> "${++ordered}. $base"
+                    MdBlockStyle.Todo -> "- [ ] $base"
+                    MdBlockStyle.Quote -> "> $base"
+                    else -> base
+                }
+            }
+        }
+    }
+    val t = text.substring(0, range.first) + newRegion + text.substring(range.last)
+    return TextFieldValue(t, TextRange(range.first, range.first + newRegion.length))
+}
+
+/** 代码块：把选区/当前行包进 ``` 围栏；已在代码块里时不重复包。 */
+private fun toggleCodeBlock(tf: TextFieldValue): TextFieldValue {
+    if (detectBlockStyle(tf) == MdBlockStyle.Code) return tf
+    val text = tf.text
+    if (text.isEmpty()) {
+        return TextFieldValue("```\n\n```", TextRange(4))
+    }
+    val range = selectedLineRange(text, tf.selection)
+    val before = text.substring(0, range.first)
+    val region = text.substring(range.first, range.last)
+    val after = text.substring(range.last)
+    val open = if (before.isNotEmpty() && !before.endsWith("\n")) "\n" else ""
+    val close = if (after.isNotEmpty() && !after.startsWith("\n")) "\n" else ""
+    val block = "```\n$region\n```"
+    val t = before + open + block + close + after
+    val contentStart = before.length + open.length + 4
+    return TextFieldValue(t, TextRange(contentStart, contentStart + region.length))
+}
+
 private fun setHeading(tf: TextFieldValue, level: Int): TextFieldValue {
     val text = tf.text
     if (text.isEmpty()) {
@@ -382,92 +548,326 @@ internal fun EditorBottomToolbar(
     attachItems: ImmutableList<MochiItem>,
     attachOpen: Boolean,
     onAttachOpenChange: (Boolean) -> Unit,
+    onInsertTable: () -> Unit,
+    onInsertMindMap: () -> Unit,
     modifier: Modifier = Modifier,
     backdrop: MochiBackdrop? = null,
 ) {
     val onChange = state::record
-    val scrollState = remember { ScrollState(0) }
+    val cs = MochiTheme.colorScheme
+    val ts = MochiTheme.textStyles
     val density = LocalDensity.current
     val imeBottom = with(density) { WindowInsets.ime.getBottom(density).toDp() }
     val navBottom = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
     val dockInset = LocalMochiBottomBarInset.current
     // 让位按 max(标签栏, 键盘, 导航栏)：键盘收起停在标签栏上方，弹出停在键盘上方
     val bottomInset = maxOf(dockInset, imeBottom, navBottom)
+    // 0=段落，1=列表，2=文字，-1=全部收起
+    var formatMenu by remember { mutableStateOf(-1) }
 
-    // 插入和字体/格式拆成两个独立悬浮层：加号一个圆按钮、格式一条玻璃胶囊，不叠玻璃
-    Row(
+    // 底栏使用真正的 Mochi 液态玻璃；背景来源由 EditorGlassHost 只取底部一条正文提供，
+    // 不再整页录制。弹出菜单仍用主题的厚玻璃材质。
+    val dark = MochiTheme.colorScheme.isDark
+    val clearGlass = remember(dark) {
+        MochiGlass(
+            style = MochiGlassStyle.Regular,
+            tint = if (dark) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.08f),
+        )
+    }
+    val barMaterials = MochiTheme.materials.copy(bar = clearGlass, control = clearGlass)
+
+    // 三个分类各用一个真正的 Mochi 选择列表：按下即开、整体包裹、放大发光、始终向上。
+    val currentBlock = if (formatMenu >= 0) detectBlockStyle(state.value) else null
+
+    val paragraphItems = persistentListOf(
+        MochiItem(
+            "标题",
+            checked = currentBlock == MdBlockStyle.H1,
+            icon = { tint -> MochiLucideIcon("heading-1", tint = tint) },
+            onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.H1)) },
+        ),
+        MochiItem(
+            "小标题",
+            checked = currentBlock == MdBlockStyle.H2,
+            icon = { tint -> MochiLucideIcon("heading-2", tint = tint) },
+            onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.H2)) },
+        ),
+        MochiItem(
+            "副标题",
+            checked = currentBlock == MdBlockStyle.H3,
+            icon = { tint -> MochiLucideIcon("heading-3", tint = tint) },
+            onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.H3)) },
+        ),
+        MochiItem(
+            "正文",
+            checked = currentBlock == MdBlockStyle.Body,
+            icon = { tint -> MochiLucideIcon("file-text", tint = tint) },
+            onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.Body)) },
+        ),
+        MochiItem(
+            "等宽样式",
+            checked = currentBlock == MdBlockStyle.Code,
+            icon = { tint -> MochiLucideIcon("code-xml", tint = tint) },
+            onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.Code)) },
+        ),
+        MochiItem(
+            "引用",
+            checked = currentBlock == MdBlockStyle.Quote,
+            icon = { tint -> MochiLucideIcon("text-quote", tint = tint) },
+            onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.Quote)) },
+        ),
+    )
+
+    val listItems = persistentListOf(
+        MochiItem(
+            "无序列表",
+            checked = currentBlock == MdBlockStyle.Bullet,
+            icon = { tint -> MochiLucideIcon("list", tint = tint) },
+            onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.Bullet)) },
+        ),
+        MochiItem(
+            "有序列表",
+            checked = currentBlock == MdBlockStyle.Ordered,
+            icon = { tint -> MochiLucideIcon("list-ordered", tint = tint) },
+            onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.Ordered)) },
+        ),
+        MochiItem(
+            "待办",
+            checked = currentBlock == MdBlockStyle.Todo,
+            icon = { tint -> MochiLucideIcon("list-todo", tint = tint) },
+            onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.Todo)) },
+        ),
+    )
+
+    val textItems = persistentListOf(
+        MochiItem(
+            "粗体",
+            icon = { tint -> MochiLucideIcon("letter-b", tint = tint) },
+            onClick = { onChange(wrapInline(state.value, "**")) },
+        ),
+        MochiItem(
+            "斜体",
+            icon = { tint -> MochiLucideIcon("italic", tint = tint) },
+            onClick = { onChange(wrapInline(state.value, "*")) },
+        ),
+        MochiItem(
+            "删除线",
+            icon = { tint -> MochiLucideIcon("strikethrough", tint = tint) },
+            onClick = { onChange(wrapInline(state.value, "~~")) },
+        ),
+        MochiItem(
+            "行内代码",
+            icon = { tint -> MochiLucideIcon("code-xml", tint = tint) },
+            onClick = { onChange(wrapInline(state.value, "`")) },
+        ),
+        MochiItem(
+            "链接",
+            icon = { tint -> MochiLucideIcon("link", tint = tint) },
+            onClick = { onChange(insertLink(state.value)) },
+        ),
+    )
+
+    // 底栏六个按钮紧排：段落分类、列表分类、文字分类、附件、表格、思维导图。
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .padding(bottom = bottomInset + 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        // 左：加号圆按钮，插入菜单永远朝上展开（放不下再回退）
-        MochiIconDropdown(
-            expanded = attachOpen,
-            onExpandedChange = onAttachOpenChange,
-            items = attachItems,
-            onItemClick = {},
-            size = 48.dp,
-            behavior = MochiDropdownDefaults.iconBehavior(upward = true),
-        ) {
-            MochiLucideIcon("plus", size = 24.dp, contentDescription = "添加")
-        }
-        // 右：字体/格式调整单独一条玻璃胶囊，横向滚动
-        MochiGlassSurface(
-            modifier = Modifier.weight(1f).height(48.dp),
-            material = MochiTheme.materials.bar,
-            backdrop = backdrop,
-            cornerRadius = null,
-        ) {
+        MochiMaterialsScope(barMaterials) {
+        MochiBarGroup(modifier = Modifier.wrapContentWidth()) {
+            val groupScope = this
             Box(
-                Modifier
-                    .fillMaxSize(),
+                Modifier.width(44.dp).fillMaxHeight(),
+                contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    Modifier
-                        .horizontalScroll(scrollState)
-                        .fillMaxHeight()
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                FormatCategoryButton(
+                    label = "段落",
+                    items = paragraphItems,
+                    expanded = formatMenu == 0,
+                    onExpandedChange = { isOpen ->
+                        onAttachOpenChange(false)
+                        if (isOpen) formatMenu = 0 else if (formatMenu == 0) formatMenu = -1
+                    },
+                )
+            }
+            Box(
+                Modifier.width(44.dp).fillMaxHeight(),
+                contentAlignment = Alignment.Center,
+            ) {
+                FormatCategoryButton(
+                    label = "列表",
+                    items = listItems,
+                    expanded = formatMenu == 1,
+                    onExpandedChange = { isOpen ->
+                        onAttachOpenChange(false)
+                        if (isOpen) formatMenu = 1 else if (formatMenu == 1) formatMenu = -1
+                    },
+                )
+            }
+            Box(
+                Modifier.width(44.dp).fillMaxHeight(),
+                contentAlignment = Alignment.Center,
+            ) {
+                FormatCategoryButton(
+                    label = "文字",
+                    items = textItems,
+                    expanded = formatMenu == 2,
+                    onExpandedChange = { isOpen ->
+                        onAttachOpenChange(false)
+                        if (isOpen) formatMenu = 2 else if (formatMenu == 2) formatMenu = -1
+                    },
+                )
+            }
+            Box(
+                Modifier.width(44.dp).fillMaxHeight(),
+                contentAlignment = Alignment.Center,
+            ) {
+                MochiIconDropdown(
+                    expanded = attachOpen,
+                    onExpandedChange = { isOpen ->
+                        if (isOpen) formatMenu = -1
+                        onAttachOpenChange(isOpen)
+                    },
+                    items = attachItems,
+                    onItemClick = {},
+                    size = 44.dp,
+                    colors = MochiDropdownDefaults.iconDropdownColors(buttonColor = Color.Transparent),
+                    behavior = MochiDropdownDefaults.behavior(
+                        openMode = MochiOpenMode.Detach,
+                        trigger = MochiTrigger.Press,
+                        pressStyle = MochiPressStyle.Grow,
+                        upward = true,
+                    ),
+                    barGlass = false,
                 ) {
-                    FormatPillButton("letter-b", "粗体") { onChange(wrapInline(state.value, "**")) }
-                    FormatPillButton("italic", "斜体") { onChange(wrapInline(state.value, "*")) }
-                    FormatPillButton("strikethrough", "删除线") { onChange(wrapInline(state.value, "~~")) }
-                    FormatPillButton("heading-1", "H1") { onChange(setHeading(state.value, 1)) }
-                    FormatPillButton("heading-2", "H2") { onChange(setHeading(state.value, 2)) }
-                    FormatPillButton("heading-3", "H3") { onChange(setHeading(state.value, 3)) }
-                    FormatPillButton("list", "无序") { onChange(toggleLinePrefix(state.value, "- ")) }
-                    FormatPillButton("list-ordered", "有序") { onChange(toggleOrderedList(state.value)) }
-                    FormatPillButton("list-todo", "待办") { onChange(toggleLinePrefix(state.value, "- [ ] ")) }
-                    FormatPillButton("text-quote", "引用") { onChange(toggleLinePrefix(state.value, "> ")) }
-                    FormatPillButton("code-xml", "代码") { onChange(wrapInline(state.value, "`")) }
-                    FormatPillButton("link", "链接") { onChange(insertLink(state.value)) }
+                    MochiLucideIcon(
+                        "paperclip",
+                        size = 22.dp,
+                        tint = cs.onSurface,
+                        contentDescription = "文件",
+                    )
                 }
             }
+            Box(
+                Modifier.width(44.dp).fillMaxHeight(),
+                contentAlignment = Alignment.Center,
+            ) {
+                with(groupScope) {
+                    MochiBarGroupItem(
+                        onClick = {
+                            onAttachOpenChange(false)
+                            formatMenu = -1
+                            onInsertTable()
+                        },
+                        width = 44.dp,
+                    ) {
+                        MochiLucideIcon("table", size = 22.dp, tint = cs.onSurface, contentDescription = "表格")
+                    }
+                }
+            }
+            Box(
+                Modifier.width(44.dp).fillMaxHeight(),
+                contentAlignment = Alignment.Center,
+            ) {
+                with(groupScope) {
+                    MochiBarGroupItem(
+                        onClick = {
+                            onAttachOpenChange(false)
+                            formatMenu = -1
+                            onInsertMindMap()
+                        },
+                        width = 44.dp,
+                    ) {
+                        MochiLucideIcon(
+                            "diagram-flow-horizontal",
+                            size = 22.dp,
+                            tint = cs.onSurface,
+                            contentDescription = "思维导图",
+                        )
+                    }
+                }
+            }
+        }
         }
     }
 }
 
-/** 胶囊内的格式按钮：普通 clickable，不带按压手势，横向拖动交给外层 horizontalScroll。 */
+/**
+ * 编辑页安全玻璃骨架：底部格式栏只取样正文最下面一条（与 Mochi 底部导航栏同机制），
+ * 不整页录制；内容底部只避让键盘，让系统手势小白条下面也能看到正文。
+ */
 @Composable
-private fun FormatPillButton(icon: String, label: String, onClick: () -> Unit) {
-    val tint = MochiTheme.colorScheme.onSurface
-    Box(
-        Modifier
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+internal fun EditorGlassHost(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+    toolbar: @Composable BoxScope.() -> Unit = {},
+) {
+    val density = LocalDensity.current
+    val imeBottom = with(density) { WindowInsets.ime.getBottom(density).toDp() }
+    val backdrop = rememberMochiBackdrop(MochiDefaults.groupedBackground())
+    val captureHeight = with(density) { 240.dp.roundToPx() }
+    Box(modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(bottom = imeBottom)
+                .mochiBottomBackdropSource(backdrop) { captureHeight },
         ) {
-            MochiLucideIcon(icon, size = 16.dp, tint = tint)
-            Text(label, style = MochiTheme.textStyles.labelSmall, color = tint)
+            content()
+        }
+        CompositionLocalProvider(LocalMochiBackdrop provides backdrop) {
+            Box(Modifier.fillMaxSize()) { toolbar() }
         }
     }
+}
+
+/** 一个格式分类的 Mochi 选择列表入口（按下即开、全部包裹、放大发光、始终向上）。 */
+@Composable
+private fun FormatCategoryButton(
+    label: String,
+    items: ImmutableList<MochiItem>,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+) {
+    val cs = MochiTheme.colorScheme
+    val ts = MochiTheme.textStyles
+    MochiDropdown(
+        expanded = expanded,
+        onExpandedChange = onExpandedChange,
+        items = items,
+        onItemClick = {},
+        colors = MochiDropdownDefaults.dropdownColors(
+            buttonColor = Color.Transparent,
+            buttonContentColor = cs.onSurface,
+        ),
+        behavior = MochiDropdownDefaults.behavior(
+            openMode = MochiOpenMode.Cover,
+            trigger = MochiTrigger.Press,
+            pressStyle = MochiPressStyle.Grow,
+            upward = true,
+        ),
+        buttonPadding = PaddingValues(horizontal = 4.dp),
+        buttonMinHeight = 44.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(label, style = ts.labelSmall, color = cs.onSurface, maxLines = 1)
+    }
+}
+
+/**
+ * 编辑页正文底部让位：只避让键盘和导航栏，不再给悬浮工具栏留一整条空带，
+ * 这样正文能滚到透明玻璃后面（末尾的 120dp 留白仍保证最后一行能滚出来）。
+ */
+@Composable
+internal fun editorBodyBottomInset(): Dp {
+    val density = LocalDensity.current
+    val imeBottom = with(density) { WindowInsets.ime.getBottom(density).toDp() }
+    val navBottom = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
+    // 不再为底栏本身预留一条空带：正文要能滚到透明玻璃后面。
+    // 三个编辑页内容末尾已有 120dp 留白，保证最后一行能滚到底栏上方。
+    return maxOf(imeBottom, navBottom)
 }
 
 /** 顶栏撤销/重做合并按钮：默认撤销，点一下撤销后变重做；长按弹「撤销 / 重做」两项菜单。 */
@@ -477,9 +877,15 @@ internal fun UndoRedoButton(state: TextFieldUndoRedo) {
     var menuOpen by remember { mutableStateOf(false) }
     val canUndo = state.canUndo
     val canRedo = state.canRedo
-    val enabled = if (showRedo) canRedo else canUndo
-    val icon = if (showRedo) "redo-2" else "undo-2"
-    val label = if (showRedo) "重做" else "撤销"
+    // 撤销后继续打字会清空重做栈；这时必须自动从“重做”切回“撤销”，
+    // 否则按钮会卡在禁用的重做状态，再点也没反应。
+    LaunchedEffect(canRedo) {
+        if (!canRedo) showRedo = false
+    }
+    val redoMode = showRedo && canRedo
+    val enabled = if (redoMode) canRedo else canUndo
+    val icon = if (redoMode) "redo-2" else "undo-2"
+    val label = if (redoMode) "重做" else "撤销"
     val menuItems = remember(showRedo) {
         persistentListOf(
             MochiItem("撤销", icon = { MochiLucideIcon("undo-2", tint = it) }, onClick = {
@@ -524,7 +930,7 @@ internal fun UndoRedoButton(state: TextFieldUndoRedo) {
         barGlass = true,
         enabled = enabled,
         onClick = {
-            if (showRedo) {
+            if (redoMode) {
                 if (state.canRedo) {
                     state.redo()
                     showRedo = false
@@ -650,7 +1056,7 @@ internal fun insertSnippet(tf: TextFieldValue, snippet: String): TextFieldValue 
 
 /** 编辑模式的正文输入框：独立成组，正文变化只重组这一块，不拖累标题、工具栏和顶栏。 */
 @Composable
-private fun EditorBodyField(
+internal fun EditorBodyField(
     bodyState: TextFieldUndoRedo,
     bodyStyle: TextStyle,
     cursorBrush: Brush,
@@ -658,15 +1064,32 @@ private fun EditorBodyField(
     modifier: Modifier = Modifier,
 ) {
     val placeholderColor = MochiTheme.colorScheme.onSurfaceVariant
+    val value = bodyState.value
+    var focused by remember { mutableStateOf(false) }
+    var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val requester = remember { BringIntoViewRequester() }
+    val density = LocalDensity.current
+    val imeVisible = with(density) { WindowInsets.ime.getBottom(density) > 0 }
+    // 键盘出现/正文选区变化时，把光标所在位置滚进可见区（标题脚手架已为键盘和格式条让出底部空间）。
+    LaunchedEffect(focused, imeVisible, value.selection, textLayout) {
+        if (!focused || !imeVisible) return@LaunchedEffect
+        val layout = textLayout ?: return@LaunchedEffect
+        val offset = value.selection.max.coerceIn(0, layout.layoutInput.text.length)
+        withFrameNanos { }
+        requester.bringIntoView(layout.getCursorRect(offset))
+    }
     BasicTextField(
-        value = bodyState.value,
+        value = value,
         onValueChange = { bodyState.record(it) },
         textStyle = bodyStyle,
         cursorBrush = cursorBrush,
-        modifier = modifier,
+        modifier = modifier
+            .bringIntoViewRequester(requester)
+            .onFocusChanged { focused = it.isFocused },
+        onTextLayout = { textLayout = it },
         decorationBox = { inner ->
             Box {
-                if (bodyState.value.text.isEmpty()) {
+                if (value.text.isEmpty()) {
                     Text(placeholder, style = bodyStyle, color = placeholderColor)
                 }
                 inner()
@@ -674,7 +1097,6 @@ private fun EditorBodyField(
         },
     )
 }
-
 @Composable
 fun EditorScreen(
     nav: MochiNavigator,
@@ -712,6 +1134,7 @@ fun EditorScreen(
     var showExitDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showWordCount by remember { mutableStateOf(false) }
+    var showNoteInfo by remember { mutableStateOf(false) }
     var pendingPop by remember { mutableStateOf(false) }
     // 编辑模式的正文滚动：进度条和「滚到底部」都靠它
     val editScrollState = rememberScrollState()
@@ -806,7 +1229,7 @@ fun EditorScreen(
     })
     // 「更多」只放这篇笔记自身的内容操作：目录 / 字数 / 问 AI / 删除。
     // 置顶、移动分类、重命名、分享都是「列表级 / 管理」操作，只留在主页长按菜单，不进阅读页。
-    val moreItems = remember(preview, currentUri, bodyState.value.text, proofLocal.size, related.size) {
+    val rawMoreItems = remember(preview, currentUri, bodyState.value.text, proofLocal.size, related.size) {
         val wordCount = bodyState.value.text.count { !it.isWhitespace() }
         buildList {
             if (preview) {
@@ -856,6 +1279,13 @@ fun EditorScreen(
                 )
                 add(
                     MochiItem(
+                        "笔记信息",
+                        icon = { MochiLucideIcon("clock", tint = it) },
+                        onClick = { showNoteInfo = true },
+                    ),
+                )
+                add(
+                    MochiItem(
                         "问 AI",
                         icon = { MochiLucideIcon("bot", tint = it) },
                         onClick = {
@@ -888,11 +1318,45 @@ fun EditorScreen(
             }
         }.toPersistentList()
     }
-    // + 按钮旁展开的附件菜单（和 ⋯ 菜单同款下拉）
+    // 文件按钮的菜单：只放相册 / 文件；表格、思维导图各自有独立按钮
+    // 「更多」不做二级菜单：把原来分类里的子项摊平，按逻辑顺序重排，再用分隔线分段。
+    val moreItems = remember(rawMoreItems) {
+        fun flattenMenu(items: List<MochiItem>): List<MochiItem> =
+            items.flatMap { item -> item.submenu?.let { flattenMenu(it) } ?: listOf(item) }
+        val flat = flattenMenu(rawMoreItems)
+        val byLabel = flat.associateBy { it.label }
+        val order = listOf(
+            "目录", "字体", "字数统计", "笔记信息",
+            "设定校对", "问 AI",
+            "相关笔记", "关系图谱",
+            "删除笔记",
+        )
+        val dividerBefore = setOf("设定校对", "相关笔记", "删除笔记")
+        val grouped = order.mapNotNull { label ->
+            byLabel[label]?.let { item ->
+                if (label in dividerBefore) {
+                    MochiItem(
+                        label = item.label,
+                        destructive = item.destructive,
+                        icon = item.icon,
+                        divider = true,
+                        submenu = null,
+                        checked = item.checked,
+                        onClick = item.onClick,
+                        panel = item.panel,
+                    )
+                } else {
+                    item
+                }
+            }
+        }
+        val rest = flat.filter { it.label !in order }
+        (grouped + rest).toPersistentList()
+    }
     val attachItems = remember {
         kotlinx.collections.immutable.persistentListOf(
             MochiItem(
-                "图片",
+                "相册",
                 icon = { MochiLucideIcon("image-plus", tint = it) },
                 onClick = {
                     pickImage.launch(
@@ -904,24 +1368,6 @@ fun EditorScreen(
                 "文件",
                 icon = { MochiLucideIcon("paperclip", tint = it) },
                 onClick = { pickFile.launch(arrayOf("*/*")) },
-            ),
-            MochiItem(
-                "思维导图",
-                icon = { MochiLucideIcon("diagram-flow-horizontal", tint = it) },
-                onClick = {
-                    attachOpen = false
-                    mindMapDraft = "# 主题\n- 分支一\n- 分支二"
-                    mindMapComposer = true
-                },
-            ),
-            MochiItem(
-                "表格",
-                icon = { MochiLucideIcon("table", tint = it) },
-                onClick = {
-                    attachOpen = false
-                    tableEditingSource = null
-                    showTableSizePicker = true
-                },
             ),
         )
     }
@@ -979,6 +1425,8 @@ fun EditorScreen(
     // 内容铺满全屏、顶栏浮在上面：设置页同款标题脚手架提供透明顶栏 + 滚动渐变模糊
     GlassPage {
         Box(Modifier.fillMaxSize()) {
+            EditorGlassHost(
+                content = {
             if (preview) {
                 // 阅读模式：整页分块懒加载，长文只渲染可见部分；内容滚进顶栏下方被模糊
                 val blocks = remember(bodyState.value.text) { parseBlocks(bodyState.value.text) }
@@ -1021,6 +1469,13 @@ fun EditorScreen(
                     MarkdownReaderItems(
                         blocks = blocks,
                         highlight = highlight,
+                        onTaskToggle = { line ->
+                            val next = toggleTaskLine(bodyState.value, line)
+                            if (next != null) {
+                                bodyState.record(next)
+                                save()
+                            }
+                        },
                         topTitle = {
                             HighlightedText(
                                 title,
@@ -1064,6 +1519,7 @@ fun EditorScreen(
                 MochiCompactTitleScaffold(
                     title = "$wordCount 字",
                     scrollState = editScrollState,
+                    contentSpacing = 0.dp,
                     navigationIcon = {
                         MochiBackButton(
                             onClick = {
@@ -1147,15 +1603,27 @@ fun EditorScreen(
                 }
             }
 
-            if (!preview) {
-                EditorBottomToolbar(
-                    state = bodyState,
-                    attachItems = attachItems,
-                    attachOpen = attachOpen,
-                    onAttachOpenChange = { attachOpen = it },
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
-            } else {
+                },
+                toolbar = {
+                    if (!preview) {
+                    EditorBottomToolbar(
+                        state = bodyState,
+                        attachItems = attachItems,
+                        attachOpen = attachOpen,
+                        onAttachOpenChange = { attachOpen = it },
+                        onInsertTable = {
+                            tableEditingSource = null
+                            showTableSizePicker = true
+                        },
+                        onInsertMindMap = {
+                            mindMapDraft = "# 主题\n- 分支一\n- 分支二"
+                            mindMapComposer = true
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )                    }
+                },
+            )
+            if (preview) {
                 // 标题脚手架只接受 String 标题，阅读模式的「编辑」用浮层放回顶栏正中间
                 MochiBarButton(
                     "编辑",
@@ -1364,6 +1832,34 @@ fun EditorScreen(
                 Text("字符数（含空格）：$charsTotal", style = MochiTheme.textStyles.body, color = MochiTheme.colorScheme.onSurface)
                 Text("段落数：$paragraphs", style = MochiTheme.textStyles.body, color = MochiTheme.colorScheme.onSurface)
                 Text("行数：$lines", style = MochiTheme.textStyles.body, color = MochiTheme.colorScheme.onSurface)
+            }
+        }
+    }
+
+    if (showNoteInfo) {
+        val modifiedAt by produceState(0L, currentUri, showNoteInfo) {
+            val uri = currentUri
+            value = if (uri != null) withContext(Dispatchers.IO) { NoteRepository.lastModified(context, uri) } else 0L
+        }
+        MochiDialog(
+            visible = true,
+            onDismissRequest = { showNoteInfo = false },
+            title = "笔记信息",
+            actions = persistentListOf(
+                MochiDialogAction("关闭", MochiDialogActionRole.Cancel),
+            ),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "最后修改：${formatNoteTime(modifiedAt)}",
+                    style = MochiTheme.textStyles.body,
+                    color = MochiTheme.colorScheme.onSurface,
+                )
+                Text(
+                    "分类：${target.folder?.takeIf { it.isNotBlank() } ?: "无分类"}",
+                    style = MochiTheme.textStyles.body,
+                    color = MochiTheme.colorScheme.onSurface,
+                )
             }
         }
     }

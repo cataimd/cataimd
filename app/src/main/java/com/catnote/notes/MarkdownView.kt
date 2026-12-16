@@ -10,6 +10,7 @@ package com.catnote.notes
 import android.content.Intent
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,10 +23,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -56,7 +59,7 @@ import ui.feice.mochi.theme.MochiTheme
 
 /* ---------- 块级结构 ---------- */
 
-internal data class MdListItem(val indent: Int, val marker: String, val text: String, val checked: Boolean? = null)
+internal data class MdListItem(val indent: Int, val marker: String, val text: String, val checked: Boolean? = null, val line: Int = -1)
 
 internal sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
@@ -213,7 +216,7 @@ internal fun parseBlocksLocated(md: String): List<LocatedBlock> {
                     checked = taskMatch.groupValues[1].lowercase() == "x"
                     content = taskMatch.groupValues[2]
                 }
-                items += MdListItem(m.groupValues[1].length / 2, "•", content, checked)
+                items += MdListItem(m.groupValues[1].length / 2, "•", content, checked, i)
                 i++
             }
             blocks += LocatedBlock(MdBlock.ListBlock(items), start)
@@ -227,7 +230,7 @@ internal fun parseBlocksLocated(md: String): List<LocatedBlock> {
             val items = mutableListOf<MdListItem>()
             while (i < lines.size) {
                 val m = ORDERED_RE.find(lines[i]) ?: break
-                items += MdListItem(m.groupValues[1].length / 2, "${m.groupValues[2]}.", m.groupValues[3])
+                items += MdListItem(m.groupValues[1].length / 2, "${m.groupValues[2]}.", m.groupValues[3], line = i)
                 i++
             }
             blocks += LocatedBlock(MdBlock.ListBlock(items), start)
@@ -465,6 +468,7 @@ internal fun MdBlockContent(
     onMindMapChange: ((oldOutline: String, newOutline: String) -> Unit)? = null,
     onTableEdit: ((tableSource: String) -> Unit)? = null,
     fontSize: Float = NoteFontSizes.DEFAULT_SP.toFloat(),
+    onTaskToggle: ((line: Int) -> Unit)? = null,
 ) {
     val cs = MochiTheme.colorScheme
     val ts = MochiTheme.textStyles
@@ -545,20 +549,57 @@ internal fun MdBlockContent(
                     block.items.forEach { item ->
                         Row(verticalAlignment = Alignment.Top) {
                             Spacer(Modifier.width((item.indent * 14).dp))
-                            val markerText = when (item.checked) {
-                                true -> "☑"
-                                false -> "☐"
-                                null -> item.marker
+                            if (item.checked != null) {
+                                val canToggle = onTaskToggle != null && item.line >= 0
+                                Box(
+                                    Modifier
+                                        .padding(top = 2.dp)
+                                        .then(
+                                            if (canToggle) {
+                                                Modifier
+                                                    .clip(CircleShape)
+                                                    .clickable { onTaskToggle?.invoke(item.line) }
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .padding(2.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                            .then(
+                                                if (item.checked) {
+                                                    Modifier.background(cs.primary, CircleShape)
+                                                } else {
+                                                    Modifier.border(1.5.dp, cs.onSurfaceVariant, CircleShape)
+                                                },
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (item.checked) {
+                                            MochiLucideIcon(
+                                                "check",
+                                                size = 12.dp,
+                                                tint = cs.onPrimary,
+                                                contentDescription = "已完成",
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                BasicText(
+                                    text = item.marker,
+                                    style = ts.body.copy(color = cs.onSurfaceVariant),
+                                )
                             }
-                            BasicText(
-                                text = markerText,
-                                style = ts.body.copy(color = if (item.checked != null) cs.primary else cs.onSurfaceVariant),
-                            )
                             Spacer(Modifier.width(8.dp))
                             MdInlineText(
                                 text = item.text,
                                 style = ts.body.copy(fontSize = fontSize.sp),
-                                color = cs.onSurface,
+                                color = if (item.checked == true) cs.onSurfaceVariant else cs.onSurface,
                                 highlight = highlight,
                                 modifier = Modifier.weight(1f),
                             )
@@ -634,6 +675,7 @@ internal fun LazyListScope.MarkdownReaderItems(
     onMindMapChange: ((oldOutline: String, newOutline: String) -> Unit)? = null,
     onTableEdit: ((tableSource: String) -> Unit)? = null,
     fontSize: Float = NoteFontSizes.DEFAULT_SP.toFloat(),
+    onTaskToggle: ((line: Int) -> Unit)? = null,
 ) {
     if (topTitle != null) {
         item(key = "title", contentType = "title") {
@@ -645,7 +687,14 @@ internal fun LazyListScope.MarkdownReaderItems(
         key = { it },
         contentType = { blocks[it]::class },
     ) { index ->
-        MdBlockContent(blocks[index], highlight, onMindMapChange, onTableEdit, fontSize)
+        MdBlockContent(
+            block = blocks[index],
+            highlight = highlight,
+            onMindMapChange = onMindMapChange,
+            onTableEdit = onTableEdit,
+            fontSize = fontSize,
+            onTaskToggle = onTaskToggle,
+        )
     }
     if (bottomContent != null) {
         item(key = "bottom-content", contentType = "content") {

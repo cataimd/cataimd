@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -35,8 +36,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
@@ -65,6 +69,7 @@ import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.MochiListSection
 import ui.feice.mochi.navigation.MochiBackButton
 import ui.feice.mochi.navigation.MochiCompactTitleScaffold
+import ui.feice.mochi.navigation.MochiTitleBarDefaults
 import ui.feice.mochi.navigation.MochiNavigator
 import ui.feice.mochi.navigation.MochiTitleBar
 import ui.feice.mochi.theme.MochiDefaults
@@ -98,6 +103,18 @@ fun InboxEditorScreen(
     // 自动保存的基准：和上一次写盘的内容比较，变了才存
     var savedTitle by remember(itemId) { mutableStateOf(item.title) }
     var savedBody by remember(itemId) { mutableStateOf(item.body) }
+    var preview by remember(itemId) { mutableStateOf(false) }
+    val bodyFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    // 新建的空白草稿打开后直接聚焦正文、弹出键盘；已有内容的草稿不强制跳键盘。
+    LaunchedEffect(itemId) {
+        if (item.title.isBlank() && item.body.isBlank()) {
+            delay(200)
+            runCatching { bodyFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
 
     var attachOpen by remember { mutableStateOf(false) }
     var mindMapComposer by remember { mutableStateOf(false) }
@@ -166,37 +183,16 @@ fun InboxEditorScreen(
     val attachItems = remember {
         persistentListOf(
             MochiItem(
-                "图片",
+                "相册",
                 icon = { MochiLucideIcon("image-plus", tint = it) },
                 onClick = {
-                    attachOpen = false
                     pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
             ),
             MochiItem(
                 "文件",
                 icon = { MochiLucideIcon("paperclip", tint = it) },
-                onClick = {
-                    attachOpen = false
-                    pickFile.launch(arrayOf("*/*"))
-                },
-            ),
-            MochiItem(
-                "思维导图",
-                icon = { MochiLucideIcon("diagram-flow-horizontal", tint = it) },
-                onClick = {
-                    attachOpen = false
-                    mindMapDraft = "# 主题\n- 分支一\n- 分支二"
-                    mindMapComposer = true
-                },
-            ),
-            MochiItem(
-                "表格",
-                icon = { MochiLucideIcon("table", tint = it) },
-                onClick = {
-                    attachOpen = false
-                    showTableSizePicker = true
-                },
+                onClick = { pickFile.launch(arrayOf("*/*")) },
             ),
         )
     }
@@ -223,13 +219,28 @@ fun InboxEditorScreen(
         }
     }
 
-    // 更多菜单：转笔记 / 删除
-    val moreItems = remember {
+    // 更多菜单：问 AI / 转笔记 / 预览（编辑）/ 删除
+    val moreItems = remember(preview) {
         persistentListOf(
+            MochiItem(
+                "问 AI",
+                icon = { MochiLucideIcon("bot", tint = it) },
+                onClick = {
+                    saveNow()
+                    aiScope.setInbox(setOf(item.id))
+                    onOpenAi()
+                    nav.popTo(0)
+                },
+            ),
             MochiItem(
                 "转笔记",
                 icon = { MochiLucideIcon("file-check-2", tint = it) },
                 onClick = { showCategoryPicker = true },
+            ),
+            MochiItem(
+                if (preview) "编辑" else "预览",
+                icon = { MochiLucideIcon(if (preview) "pencil" else "eye", tint = it) },
+                onClick = { preview = !preview },
             ),
             MochiItem(
                 "删除",
@@ -243,10 +254,12 @@ fun InboxEditorScreen(
 
     GlassPage {
         Box(Modifier.fillMaxSize()) {
-            val wordCount = bodyState.value.text.count { !it.isWhitespace() }
+            EditorGlassHost(
+                content = {
             MochiCompactTitleScaffold(
-                title = "$wordCount 字",
+                title = "${bodyState.value.text.count { !it.isWhitespace() }} 字",
                 scrollState = editScroll,
+                contentSpacing = 0.dp,
                 navigationIcon = {
                     MochiBackButton(onClick = {
                         saveNow()
@@ -254,15 +267,8 @@ fun InboxEditorScreen(
                     })
                 },
                 actions = {
-                    // 撤销/重做合并按钮放右侧，与问 AI、更多并排
-                    UndoRedoButton(bodyState)
-                    // 问 AI 保持文字胶囊，不要改成图标；转笔记 / 删除在「更多」里
-                    MochiBarButton("问 AI", onClick = {
-                        saveNow()
-                        aiScope.setInbox(setOf(item.id))
-                        onOpenAi()
-                        nav.popTo(0)
-                    })
+                    // 字数在顶栏正中；右侧只放撤销/重做和更多
+                    if (!preview) UndoRedoButton(bodyState)
                     MochiIconDropdown(
                         expanded = moreOpen,
                         onExpandedChange = { moreOpen = it },
@@ -283,62 +289,87 @@ fun InboxEditorScreen(
                     }
                 },
             ) {
-                BasicTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    singleLine = true,
-                    textStyle = MochiTheme.textStyles.headlineMedium.copy(
-                        color = MochiTheme.colorScheme.onSurface,
-                    ),
-                    cursorBrush = SolidColor(MochiTheme.colorScheme.onSurface),
-                    modifier = Modifier.fillMaxWidth(),
-                    decorationBox = { inner ->
-                        Box {
-                            if (title.isEmpty()) {
-                                Text(
-                                    "标题",
-                                    style = MochiTheme.textStyles.headlineMedium,
-                                    color = MochiTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            inner()
+                if (preview) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(
+                            title.ifBlank { "无标题" },
+                            style = MochiTheme.textStyles.headlineMedium,
+                            color = MochiTheme.colorScheme.onSurface,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        if (bodyState.value.text.isBlank()) {
+                            Text(
+                                "（这还是一张空草稿）",
+                                style = MochiTheme.textStyles.subhead,
+                                color = MochiTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            MarkdownView(
+                                markdown = bodyState.value.text,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
-                    },
-                )
-
-                Spacer(Modifier.height(10.dp))
-
-                BasicTextField(
-                    value = bodyState.value,
-                    onValueChange = { bodyState.record(it) },
-                    textStyle = MochiTheme.textStyles.body.copy(color = MochiTheme.colorScheme.onSurface),
-                    cursorBrush = SolidColor(MochiTheme.colorScheme.onSurface),
-                    modifier = Modifier.fillMaxWidth(),
-                    decorationBox = { inner ->
-                        Box {
-                            if (bodyState.value.text.isEmpty()) {
-                                Text(
-                                    "开始输入…",
-                                    style = MochiTheme.textStyles.body,
-                                    color = MochiTheme.colorScheme.onSurfaceVariant,
-                                )
+                        Spacer(Modifier.height(24.dp))
+                    }
+                } else {
+                    BasicTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        singleLine = true,
+                        textStyle = MochiTheme.textStyles.headlineMedium.copy(
+                            color = MochiTheme.colorScheme.onSurface,
+                        ),
+                        cursorBrush = SolidColor(MochiTheme.colorScheme.onSurface),
+                        modifier = Modifier.fillMaxWidth(),
+                        decorationBox = { inner ->
+                            Box {
+                                if (title.isEmpty()) {
+                                    Text(
+                                        "标题",
+                                        style = MochiTheme.textStyles.headlineMedium,
+                                        color = MochiTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                inner()
                             }
-                            inner()
-                        }
-                    },
-                )
+                        },
+                    )
 
-                // 底部让位给悬浮工具栏
-                Spacer(Modifier.height(120.dp))
+                    Spacer(Modifier.height(10.dp))
+
+                    EditorBodyField(
+                        bodyState = bodyState,
+                        bodyStyle = MochiTheme.textStyles.body.copy(color = MochiTheme.colorScheme.onSurface),
+                        cursorBrush = SolidColor(MochiTheme.colorScheme.onSurface),
+                        placeholder = "开始输入…",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(bodyFocusRequester),
+                    )
+
+                    // 底部让位给悬浮工具栏
+                    Spacer(Modifier.height(120.dp))
+                }
             }
-
-            EditorBottomToolbar(
+                },
+                toolbar = {
+            if (!preview) EditorBottomToolbar(
                 state = bodyState,
                 attachItems = attachItems,
                 attachOpen = attachOpen,
                 onAttachOpenChange = { attachOpen = it },
+                onInsertTable = {
+                    showTableSizePicker = true
+                },
+                onInsertMindMap = {
+                    mindMapDraft = "# 主题\n- 分支一\n- 分支二"
+                    mindMapComposer = true
+                },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
+                },
+            )
+
         }
 
         // 思维导图可视化编辑器：完成插回正文

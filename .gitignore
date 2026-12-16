@@ -18,6 +18,7 @@ captures/
 # Signing keys (never commit)
 *.jks
 *.keystore
+keystore.properties
 
 # Packaged app artifacts (added to Releases separately)
 *.apk

@@ -140,10 +140,9 @@ internal fun NewNoteTab(
     val attachItems = remember {
         persistentListOf(
             MochiItem(
-                "图片",
+                "相册",
                 icon = { MochiLucideIcon("image-plus", tint = it) },
                 onClick = {
-                    attachOpen = false
                     pickImage.launch(
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                     )
@@ -152,27 +151,7 @@ internal fun NewNoteTab(
             MochiItem(
                 "文件",
                 icon = { MochiLucideIcon("paperclip", tint = it) },
-                onClick = {
-                    attachOpen = false
-                    pickFile.launch(arrayOf("*/*"))
-                },
-            ),
-            MochiItem(
-                "思维导图",
-                icon = { MochiLucideIcon("diagram-flow-horizontal", tint = it) },
-                onClick = {
-                    attachOpen = false
-                    mindMapDraft = "# 主题\n- 分支一\n- 分支二"
-                    mindMapComposer = true
-                },
-            ),
-            MochiItem(
-                "表格",
-                icon = { MochiLucideIcon("table", tint = it) },
-                onClick = {
-                    attachOpen = false
-                    showTableSizePicker = true
-                },
+                onClick = { pickFile.launch(arrayOf("*/*")) },
             ),
         )
     }
@@ -182,9 +161,12 @@ internal fun NewNoteTab(
     GlassPage {
         Box(Modifier.fillMaxSize()) {
             val wordCount = draft.bodyState.value.text.count { !it.isWhitespace() }
+            EditorGlassHost(
+                content = {
             MochiCompactTitleScaffold(
                 title = "$wordCount 字",
                 scrollState = newNoteScroll,
+                contentSpacing = 0.dp,
                 actions = {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         UndoRedoButton(draft.bodyState)
@@ -220,36 +202,34 @@ internal fun NewNoteTab(
 
                 Spacer(Modifier.height(10.dp))
 
-                BasicTextField(
-                    value = draft.bodyState.value,
-                    onValueChange = { draft.bodyState.record(it) },
-                    textStyle = MochiTheme.textStyles.body.copy(color = MochiTheme.colorScheme.onSurface),
+                EditorBodyField(
+                    bodyState = draft.bodyState,
+                    bodyStyle = MochiTheme.textStyles.body.copy(color = MochiTheme.colorScheme.onSurface),
                     cursorBrush = SolidColor(MochiTheme.colorScheme.onSurface),
+                    placeholder = "开始输入…",
                     modifier = Modifier.fillMaxWidth(),
-                    decorationBox = { inner ->
-                        Box {
-                            if (draft.bodyState.value.text.isEmpty()) {
-                                Text(
-                                    "开始输入…",
-                                    style = MochiTheme.textStyles.body,
-                                    color = MochiTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            inner()
-                        }
-                    },
                 )
 
                 // 底部让位给悬浮工具栏
                 Spacer(Modifier.height(120.dp))
             }
-
+                },
+                toolbar = {
             EditorBottomToolbar(
                 state = draft.bodyState,
                 attachItems = attachItems,
                 attachOpen = attachOpen,
                 onAttachOpenChange = { attachOpen = it },
+                onInsertTable = {
+                    showTableSizePicker = true
+                },
+                onInsertMindMap = {
+                    mindMapDraft = "# 主题\n- 分支一\n- 分支二"
+                    mindMapComposer = true
+                },
                 modifier = Modifier.align(Alignment.BottomCenter),
+            )
+                },
             )
         }
 

@@ -171,7 +171,7 @@ fun ChatHistoryScreen(
                                         ),
                                     ),
                                 ) {
-                                    MochiContextMenu(items = menuItems) {
+                                    MochiContextMenu(items = menuItems, blurBackdrop = false) {
                                         MochiListRow(
                                             title = s.title,
                                             subtitle = preview,

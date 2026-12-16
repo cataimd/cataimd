@@ -140,7 +140,7 @@ fun TrashScreen(
                                         )
                                     }.toPersistentList()
                                 }
-                                MochiContextMenu(items = menuItems) {
+                                MochiContextMenu(items = menuItems, blurBackdrop = false) {
                                     MochiListRow(
                                         title = item.title,
                                         subtitle = item.folder.ifBlank { "无分类" },

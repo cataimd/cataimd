@@ -1,8 +1,9 @@
 package com.catnote.notes
 
 /**
- * 设置页：存储位置（选择笔记保存的文件夹）、AI 服务（服务商 / 模型 / API Key）、
- * 导入笔记、外观信息。新建分类也可以在这里做。
+ * 设置页：主菜单保留外观与界面、云备份两个二级入口，以及存储、AI 服务、关于。
+ * 外观与界面的字号、列表/树状、入口位置、底部导航文字在二级页设置；
+ * 云备份的 WebDAV 配置和备份恢复也在二级页。
  * 服务商点击进入独立列表页；模型点击弹出悬浮菜单并自动从服务商拉取。
  */
 
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.io.File
+import androidx.compose.ui.Alignment
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -53,10 +55,14 @@ import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.list.MochiListDefaults
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.MochiListSection
+import ui.feice.mochi.navigation.MochiBackButton
 import ui.feice.mochi.navigation.MochiCompactTitleScaffold
 import ui.feice.mochi.navigation.MochiNavigator
 import ui.feice.mochi.navigation.MochiTabScaffoldDefaults
 import ui.feice.mochi.theme.MochiTheme
+
+/** 设置页的三种展示：主菜单，以及从主菜单进入的两个二级页。 */
+enum class SettingsPage { Main, Appearance, CloudBackup }
 
 @Composable
 fun SettingsScreen(
@@ -65,11 +71,15 @@ fun SettingsScreen(
     editorTarget: MutableState<EditorTarget?>,
     draft: AiSettingsDraft,
     uiFontScale: MutableFloatState,
+    homeTree: MutableState<Boolean>,
+    bottomNavLabelMode: MutableState<Int>,
+    inboxTopRight: MutableState<Boolean>,
+    trashTopRight: MutableState<Boolean>,
+    page: SettingsPage = SettingsPage.Main,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var storageUri by remember { mutableStateOf(Prefs.getTreeUri(context)) }
-    var showNewFolder by remember { mutableStateOf(false) }
     var modelOpen by remember { mutableStateOf(false) }
 
     // 云备份：WebDAV 配置随输随存，不依赖顶部「保存」；备份/恢复是即时动作
@@ -85,7 +95,7 @@ fun SettingsScreen(
 
     // 从「云盘服务商」列表页选完返回时，重新读一遍已选服务商和地址，让界面跟着变
     LaunchedEffect(nav.current) {
-        if (nav.current == "root") {
+        if (nav.current == "root" || nav.current == "cloud-backup") {
             webdavProvider = Prefs.getWebDavProvider(context)
             val savedUrl = Prefs.getWebDavUrl(context)
             webdavUrl = savedUrl.ifBlank { webDavPresetById(webdavProvider).url }
@@ -242,257 +252,333 @@ fun SettingsScreen(
         )
     }
 
+    val pageTitle = when (page) {
+        SettingsPage.Main -> "设置"
+        SettingsPage.Appearance -> "外观与界面"
+        SettingsPage.CloudBackup -> "云备份"
+    }
     MochiCompactTitleScaffold(
-        title = "设置",
-        actions = {
-            MochiBarButton("保存", onClick = {
-                persist()
-                toast.show("已保存")
-            })
+        title = pageTitle,
+        navigationIcon = if (page == SettingsPage.Main) {
+            null
+        } else {
+            { MochiBackButton(onClick = { nav.pop() }) }
+        },
+        actions = if (page == SettingsPage.Main) {
+            {
+                MochiBarButton("保存", onClick = {
+                    persist()
+                    toast.show("已保存")
+                })
+            }
+        } else {
+            null
         },
     ) {
-        MochiListSection(header = "外观") {
-            Column(Modifier.fillMaxWidth().padding(horizontal = MochiListDefaults.TextRowPadding).padding(vertical = 8.dp)) {
-                Text(
-                    "界面字号",
-                    style = MochiTheme.textStyles.body,
-                    color = MochiTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(10.dp))
-                MochiSegmentedControl(
-                    selectedIndex = when (uiFontScale.floatValue) {
-                        UiFontScale.LARGE -> 2
-                        UiFontScale.SMALL -> 0
-                        else -> 1
-                    },
-                    onSelect = { idx ->
-                        val scale = when (idx) {
-                            0 -> UiFontScale.SMALL
-                            2 -> UiFontScale.LARGE
-                            else -> UiFontScale.MEDIUM
-                        }
-                        uiFontScale.floatValue = scale
-                        UiFontScale.set(context, scale)
-                    },
-                    items = persistentListOf("小", "中", "大"),
-                )
-            }
-        }
-
-        MochiListSection(header = "存储") {
-            MochiListRow(
-                title = "存储位置",
-                value = if (storageUri != null) "已选择" else "未选择",
-                leading = { MochiLucideIcon("folder-open") },
-                chevron = true,
-                onClick = { picker.launch(null) },
-            )
-            MochiListRow(
-                title = "导入笔记",
-                subtitle = "从 Obsidian 库或本地文件夹导入 Markdown",
-                leading = { MochiLucideIcon("import") },
-                chevron = true,
-                onClick = { nav.push("import") },
-            )
-            MochiListRow(
-                title = "新建分类",
-                leading = { MochiLucideIcon("folder-plus") },
-                chevron = true,
-                onClick = { showNewFolder = true },
-            )
-        }
-
-        MochiListSection(header = "云备份") {
-            // 服务商：像 AI 服务商一样进独立列表页选，选中自动填好服务器地址
-            MochiListRow(
-                title = "云盘服务商",
-                value = webDavPresetById(webdavProvider).name,
-                leading = { MochiLucideIcon("cloud") },
-                chevron = true,
-                onClick = { nav.push("webdav-providers") },
-            )
-            MochiListTextFieldRow(
-                value = webdavUrl,
-                onValueChange = { webdavUrl = it; Prefs.setWebDavUrl(context, it) },
-                label = "服务器地址",
-                placeholder = "https://dav.jianguoyun.com/dav",
-            )
-            MochiListTextFieldRow(
-                value = webdavUser,
-                onValueChange = { webdavUser = it; Prefs.setWebDavUser(context, it) },
-                label = "用户名",
-                placeholder = "坚果云账号或应用名",
-            )
-            MochiListTextFieldRow(
-                value = webdavPass,
-                onValueChange = { webdavPass = it; Prefs.setWebDavPass(context, it) },
-                label = "密码",
-                placeholder = "应用密码",
-                secure = true,
-            )
-            MochiListRow(
-                title = "立即备份到云盘",
-                subtitle = "全部笔记和附件打包上传到 WebDAV",
-                leading = { MochiLucideIcon("cloud-upload") },
-                loading = backupBusy,
-                enabled = !backupBusy,
-                onClick = { backupToCloud() },
-            )
-            MochiListRow(
-                title = "从云盘恢复",
-                subtitle = "下载备份并合并到现有笔记（同名会覆盖）",
-                leading = { MochiLucideIcon("cloud-download") },
-                enabled = !backupBusy,
-                onClick = { confirmRestore = true },
-            )
-            MochiListRow(
-                title = "导出备份文件",
-                subtitle = "生成 zip，可手动传到任意网盘或电脑",
-                leading = { MochiLucideIcon("download") },
-                onClick = { exportZipPicker.launch("catnote-backup.zip") },
-            )
-            MochiListRow(
-                title = "从备份文件恢复",
-                subtitle = "选择之前导出的 zip 备份",
-                leading = { MochiLucideIcon("upload") },
-                onClick = { importZipPicker.launch(arrayOf("*/*")) },
-            )
-        }
-
-        MochiListSection(header = "AI 服务") {
-            MochiListRow(
-                title = "服务商",
-                value = preset.name,
-                chevron = true,
-                onClick = { nav.push("providers") },
-            )
-            if (draft.provider == "custom") {
-                MochiListTextFieldRow(
-                    value = draft.baseUrl,
-                    onValueChange = { draft.baseUrl = it },
-                    label = "接口地址",
-                    placeholder = "https://api.openai.com/v1",
-                )
-            }
-            MochiListTextFieldRow(
-                value = draft.apiKey,
-                onValueChange = { draft.apiKey = it },
-                label = "API Key",
-                placeholder = "sk-…",
-                secure = true,
-            )
-            if (draft.provider == "custom") {
-                MochiListTextFieldRow(
-                    value = draft.model,
-                    onValueChange = { draft.model = it },
-                    label = "模型",
-                    placeholder = "gpt-4o-mini",
-                )
-            } else {
-                // 模型：液态玻璃胶囊按钮，点开向上弹悬浮菜单（和添加附件同款），同时自动拉取服务商模型
-                MochiDropdown(
-                    expanded = modelOpen,
-                    onExpandedChange = { open ->
-                        modelOpen = open
-                        if (open) refreshModels()
-                    },
-                    items = modelItems,
-                    onItemClick = {},
-                    behavior = MochiDropdownDefaults.behavior(upward = true),
-                    colors = MochiDropdownDefaults.dropdownColors(
-                        buttonColor = MochiButtonDefaults.barColors().container,
-                        buttonContentColor = MochiButtonDefaults.barColors().content,
-                        panelColor = if (MochiTheme.colorScheme.isDark) {
-                            MochiTheme.colorScheme.surfaceContainerHighest
-                        } else {
-                            Color.White
-                        },
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+        if (page == SettingsPage.Appearance) {
+            MochiListSection(header = "外观") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = MochiListDefaults.TextRowPadding).padding(vertical = 8.dp)) {
                     Text(
-                        "模型",
+                        "界面字号",
                         style = MochiTheme.textStyles.body,
                         color = MochiTheme.colorScheme.onSurface,
                     )
-                    Spacer(Modifier.weight(1f))
-                    if (loadingModels) {
-                        MochiActivityIndicator()
-                    } else {
-                        Text(
-                            draft.model.ifBlank { preset.models.firstOrNull().orEmpty() },
-                            style = MochiTheme.textStyles.body,
-                            color = MochiTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    MochiLucideIcon(
-                        "chevron-down",
-                        size = 14.dp,
-                        tint = MochiTheme.colorScheme.onSurfaceVariant,
-                        contentDescription = null,
+                    Spacer(Modifier.height(10.dp))
+                    MochiSegmentedControl(
+                        selectedIndex = when (uiFontScale.floatValue) {
+                            UiFontScale.LARGE -> 2
+                            UiFontScale.SMALL -> 0
+                            else -> 1
+                        },
+                        onSelect = { idx ->
+                            val scale = when (idx) {
+                                0 -> UiFontScale.SMALL
+                                2 -> UiFontScale.LARGE
+                                else -> UiFontScale.MEDIUM
+                            }
+                            uiFontScale.floatValue = scale
+                            UiFontScale.set(context, scale)
+                        },
+                        items = persistentListOf("小", "中", "大"),
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        "列表与树状",
+                        style = MochiTheme.textStyles.body,
+                        color = MochiTheme.colorScheme.onSurface,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    MochiSegmentedControl(
+                        selectedIndex = if (homeTree.value) 1 else 0,
+                        onSelect = { idx ->
+                            val tree = idx == 1
+                            homeTree.value = tree
+                            HomeViewMode.set(context, tree)
+                        },
+                        items = persistentListOf("列表", "树状"),
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        "中转站入口",
+                        style = MochiTheme.textStyles.body,
+                        color = MochiTheme.colorScheme.onSurface,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    MochiSegmentedControl(
+                        selectedIndex = if (inboxTopRight.value) 1 else 0,
+                        onSelect = { idx ->
+                            val top = idx == 1
+                            inboxTopRight.value = top
+                            Prefs.setInboxEntryTop(context, top)
+                        },
+                        items = persistentListOf("当前位置", "右上角"),
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        "回收站入口",
+                        style = MochiTheme.textStyles.body,
+                        color = MochiTheme.colorScheme.onSurface,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    MochiSegmentedControl(
+                        selectedIndex = if (trashTopRight.value) 1 else 0,
+                        onSelect = { idx ->
+                            val top = idx == 1
+                            trashTopRight.value = top
+                            Prefs.setTrashEntryTop(context, top)
+                        },
+                        items = persistentListOf("当前位置", "右上角"),
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        "底部导航栏文字",
+                        style = MochiTheme.textStyles.body,
+                        color = MochiTheme.colorScheme.onSurface,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    MochiSegmentedControl(
+                        selectedIndex = bottomNavLabelMode.value,
+                        onSelect = { mode ->
+                            bottomNavLabelMode.value = mode
+                            BottomNavPrefs.setMode(context, mode)
+                        },
+                        items = persistentListOf("全部", "仅选中", "不显示"),
                     )
                 }
             }
-        }
 
-        MochiListSection(header = "关于") {
-            MochiListRow(
-                title = "catnote",
-                value = "v0.7.7 · 本地离线笔记",
-                chevron = true,
-                onClick = { nav.push("about") },
-            )
-            MochiListRow(
-                title = "导出崩溃日志",
-                leading = { MochiLucideIcon("bug") },
-                chevron = true,
-                onClick = {
-                    val dir = context.getExternalFilesDir(null) ?: context.filesDir
-                    val f = File(dir, "catnote-crash.log")
-                    val text = if (f.exists()) {
-                        runCatching { f.readText() }.getOrNull().orEmpty()
-                    } else {
-                        ""
-                    }
-                    if (text.isBlank()) {
-                        toast.show("暂无崩溃记录")
-                    } else {
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "catnote 崩溃日志")
-                            putExtra(Intent.EXTRA_TEXT, text)
+        } else if (page == SettingsPage.CloudBackup) {
+            MochiListSection(header = "云备份") {
+                // 服务商：像 AI 服务商一样进独立列表页选，选中自动填好服务器地址
+                MochiListRow(
+                    title = "云盘服务商",
+                    value = webDavPresetById(webdavProvider).name,
+                    leading = { MochiLucideIcon("cloud") },
+                    chevron = true,
+                    onClick = { nav.push("webdav-providers") },
+                )
+                MochiListTextFieldRow(
+                    value = webdavUrl,
+                    onValueChange = { webdavUrl = it; Prefs.setWebDavUrl(context, it) },
+                    label = "服务器地址",
+                    placeholder = "https://dav.jianguoyun.com/dav",
+                )
+                MochiListTextFieldRow(
+                    value = webdavUser,
+                    onValueChange = { webdavUser = it; Prefs.setWebDavUser(context, it) },
+                    label = "用户名",
+                    placeholder = "坚果云账号或应用名",
+                )
+                MochiListTextFieldRow(
+                    value = webdavPass,
+                    onValueChange = { webdavPass = it; Prefs.setWebDavPass(context, it) },
+                    label = "密码",
+                    placeholder = "应用密码",
+                    secure = true,
+                )
+                MochiListRow(
+                    title = "立即备份到云盘",
+                    subtitle = "全部笔记和附件打包上传到 WebDAV",
+                    leading = { MochiLucideIcon("cloud-upload") },
+                    loading = backupBusy,
+                    enabled = !backupBusy,
+                    onClick = { backupToCloud() },
+                )
+                MochiListRow(
+                    title = "从云盘恢复",
+                    subtitle = "下载备份并合并到现有笔记（同名会覆盖）",
+                    leading = { MochiLucideIcon("cloud-download") },
+                    enabled = !backupBusy,
+                    onClick = { confirmRestore = true },
+                )
+                MochiListRow(
+                    title = "导出备份文件",
+                    subtitle = "生成 zip，可手动传到任意网盘或电脑",
+                    leading = { MochiLucideIcon("download") },
+                    onClick = { exportZipPicker.launch("catnote-backup.zip") },
+                )
+                MochiListRow(
+                    title = "从备份文件恢复",
+                    subtitle = "选择之前导出的 zip 备份",
+                    leading = { MochiLucideIcon("upload") },
+                    onClick = { importZipPicker.launch(arrayOf("*/*")) },
+                )
+            }
+
+        } else {
+            MochiListSection {
+                MochiListRow(
+                    title = "外观与界面",
+                    subtitle = "字号、列表与树状、入口位置、底部导航文字",
+                    leading = { MochiLucideIcon("palette") },
+                    chevron = true,
+                    onClick = { nav.push("appearance") },
+                )
+                MochiListRow(
+                    title = "云备份",
+                    subtitle = "WebDAV 配置、备份与恢复",
+                    leading = { MochiLucideIcon("cloud") },
+                    chevron = true,
+                    onClick = { nav.push("cloud-backup") },
+                )
+            }
+
+            MochiListSection(header = "存储") {
+                MochiListRow(
+                    title = "存储位置",
+                    value = if (storageUri != null) "已选择" else "未选择",
+                    leading = { MochiLucideIcon("folder-open") },
+                    chevron = true,
+                    onClick = { picker.launch(null) },
+                )
+                MochiListRow(
+                    title = "导入笔记",
+                    subtitle = "从 Obsidian 库或本地文件夹导入 Markdown",
+                    leading = { MochiLucideIcon("import") },
+                    chevron = true,
+                    onClick = { nav.push("import") },
+                )
+            }
+
+            MochiListSection(header = "AI 服务") {
+                MochiListRow(
+                    title = "服务商",
+                    value = preset.name,
+                    chevron = true,
+                    onClick = { nav.push("providers") },
+                )
+                if (draft.provider == "custom") {
+                    MochiListTextFieldRow(
+                        value = draft.baseUrl,
+                        onValueChange = { draft.baseUrl = it },
+                        label = "接口地址",
+                        placeholder = "https://api.openai.com/v1",
+                    )
+                }
+                MochiListTextFieldRow(
+                    value = draft.apiKey,
+                    onValueChange = { draft.apiKey = it },
+                    label = "API Key",
+                    placeholder = "sk-…",
+                    secure = true,
+                )
+                if (draft.provider == "custom") {
+                    MochiListTextFieldRow(
+                        value = draft.model,
+                        onValueChange = { draft.model = it },
+                        label = "模型",
+                        placeholder = "gpt-4o-mini",
+                    )
+                } else {
+                    // 模型：液态玻璃胶囊按钮，点开向上弹悬浮菜单（和添加附件同款），同时自动拉取服务商模型
+                    MochiDropdown(
+                        expanded = modelOpen,
+                        onExpandedChange = { open ->
+                            modelOpen = open
+                            if (open) refreshModels()
+                        },
+                        items = modelItems,
+                        onItemClick = {},
+                        behavior = MochiDropdownDefaults.behavior(upward = true),
+                        colors = MochiDropdownDefaults.dropdownColors(
+                            buttonColor = MochiButtonDefaults.barColors().container,
+                            buttonContentColor = MochiButtonDefaults.barColors().content,
+                            panelColor = if (MochiTheme.colorScheme.isDark) {
+                                MochiTheme.colorScheme.surfaceContainerHighest
+                            } else {
+                                Color.White
+                            },
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "模型",
+                            style = MochiTheme.textStyles.body,
+                            color = MochiTheme.colorScheme.onSurface,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        if (loadingModels) {
+                            MochiActivityIndicator()
+                        } else {
+                            Text(
+                                draft.model.ifBlank { preset.models.firstOrNull().orEmpty() },
+                                style = MochiTheme.textStyles.body,
+                                color = MochiTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
                         }
-                        runCatching { context.startActivity(Intent.createChooser(intent, "导出崩溃日志")) }
-                            .onFailure { toast.show("没有可用的分享方式") }
+                        Spacer(Modifier.width(4.dp))
+                        MochiLucideIcon(
+                            "chevron-down",
+                            size = 14.dp,
+                            tint = MochiTheme.colorScheme.onSurfaceVariant,
+                            contentDescription = null,
+                        )
                     }
-                },
-            )
+                }
+            }
+
+            MochiListSection(header = "关于") {
+                MochiListRow(
+                    title = "catnote",
+                    value = "v0.90 · 本地离线笔记",
+                    leading = { MochiLucideIcon("info") },
+                    chevron = true,
+                    onClick = { nav.push("about") },
+                )
+                MochiListRow(
+                    title = "导出崩溃日志",
+                    leading = { MochiLucideIcon("bug") },
+                    chevron = true,
+                    onClick = {
+                        val dir = context.getExternalFilesDir(null) ?: context.filesDir
+                        val f = File(dir, "catnote-crash.log")
+                        val text = if (f.exists()) {
+                            runCatching { f.readText() }.getOrNull().orEmpty()
+                        } else {
+                            ""
+                        }
+                        if (text.isBlank()) {
+                            toast.show("暂无崩溃记录")
+                        } else {
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "catnote 崩溃日志")
+                                putExtra(Intent.EXTRA_TEXT, text)
+                            }
+                            runCatching { context.startActivity(Intent.createChooser(intent, "导出崩溃日志")) }
+                                .onFailure { toast.show("没有可用的分享方式") }
+                        }
+                    },
+                )
+            }
+
         }
 
         Spacer(Modifier.height(MochiTabScaffoldDefaults.contentBottomPadding()))
     }
 
-    if (showNewFolder) {
-        var name by remember { mutableStateOf("") }
-        MochiDialog(
-            visible = true,
-            onDismissRequest = { showNewFolder = false },
-            title = "新建分类",
-            actions = persistentListOf(
-                MochiDialogAction("取消", MochiDialogActionRole.Cancel),
-                MochiDialogAction("创建", MochiDialogActionRole.Primary, enabled = name.isNotBlank()) {
-                    if (NoteRepository.createFolder(context, name)) toast.show("已创建分类")
-                    else toast.show("创建失败")
-                },
-            ),
-        ) {
-            MochiDialogTextField(value = name, onValueChange = { name = it }, placeholder = "分类名称")
-        }
-    }
-
-    if (confirmRestore) {
+    if (page == SettingsPage.CloudBackup && confirmRestore) {
         MochiDialog(
             visible = true,
             onDismissRequest = { confirmRestore = false },

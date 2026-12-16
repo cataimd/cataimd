@@ -25,6 +25,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,8 +33,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ui.feice.mochi.basic.MochiBarButton
+import ui.feice.mochi.basic.MochiBarIconButton
 import ui.feice.mochi.basic.MochiContextMenu
 import ui.feice.mochi.basic.MochiDialog
 import ui.feice.mochi.basic.MochiDialogAction
@@ -65,12 +68,15 @@ fun InboxScreen(
     onOpenAi: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var refresh by remember { mutableIntStateOf(0) }
     val items by produceState(emptyList<InboxItem>(), refresh, notesRefresh.value) {
         value = withContext(Dispatchers.IO) { InboxStore.list(context) }
     }
-    // 点顶栏「问 AI」后打开的中转站多选框
+    // 点「…」里的「问 AI」后打开的中转站多选框
     var showScopePicker by remember { mutableStateOf(false) }
+    // 已转成笔记的草稿不再混在待整理里
+    val pendingItems = items.filter { it.status == INBOX_PENDING }
     // 长按菜单里的删除：先弹确认
     var confirmDeleteId by remember { mutableStateOf<String?>(null) }
 
@@ -80,9 +86,20 @@ fun InboxScreen(
             navigationIcon = { MochiBackButton(onClick = { nav.pop() }) },
             actions = {
                 MochiBarButton("问 AI", onClick = { showScopePicker = true })
+                MochiBarIconButton(onClick = {
+                    val draft = InboxStore.newItem("", "", null)
+                    scope.launch {
+                        withContext(Dispatchers.IO) { InboxStore.save(context, draft) }
+                        refresh++
+                        inboxEditId.value = draft.id
+                        nav.push("inbox-editor")
+                    }
+                }) {
+                    MochiLucideIcon("plus", size = 22.dp, contentDescription = "新建草稿")
+                }
             },
         ) {
-            if (items.isEmpty()) {
+            if (pendingItems.isEmpty()) {
                 item {
                     MochiEmptyState(
                         title = "中转站是空的",
@@ -93,7 +110,7 @@ fun InboxScreen(
             } else {
                 item {
                     MochiListSection {
-                        items.forEach { item ->
+                        pendingItems.forEach { item ->
                             key(item.id) {
                                 // 长按菜单：置顶 + 删除（删除先弹确认）
                                 val menuItems = remember(item.id, item.pinned) {
@@ -137,13 +154,15 @@ fun InboxScreen(
                                         ),
                                     ),
                                 ) {
-                                    MochiContextMenu(items = menuItems) {
+                                    MochiContextMenu(items = menuItems, blurBackdrop = false) {
                                         MochiListRow(
-                                            title = item.title,
+                                            title = item.title.ifBlank { "无标题" },
                                             subtitle = inboxPreview(item.body),
                                             value = buildString {
                                                 if (item.pinned) append("置顶 · ")
-                                                append(if (item.status == INBOX_CONVERTED) "已转笔记" else "待整理")
+                                                append("待整理 · ")
+                                                append(item.body.count { !it.isWhitespace() })
+                                                append(" 字")
                                             },
                                             leading = { MochiLucideIcon("inbox") },
                                             chevron = true,
@@ -164,7 +183,7 @@ fun InboxScreen(
 
     if (showScopePicker) {
         InboxScopePickerDialog(
-            items = items,
+            items = pendingItems,
             preselected = aiScope.inboxIds,
             onDismiss = { showScopePicker = false },
             onConfirm = { ids ->
@@ -213,7 +232,18 @@ fun InboxScreen(
 }
 
 private fun inboxPreview(body: String): String {
-    val text = body.trim()
+    val text = body
+        .replace(Regex("(?s)```.*?```"), " ")
+        .replace(Regex("!\\[[^\\]]*]\\([^)]*\\)"), " ")
+        .replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
+        .replace(Regex("(?m)^\\s{0,3}#{1,6}\\s*"), "")
+        .replace(Regex("(?m)^\\s*[-*+]\\s+\\[[ xX]]\\s+"), "")
+        .replace(Regex("(?m)^\\s*[-*+]\\s+"), "")
+        .replace(Regex("(?m)^\\s*\\d+[.)]\\s+"), "")
+        .replace(Regex("(?m)^\\s{0,3}>\\s*"), "")
+        .replace(Regex("[*_~`]"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
     return if (text.isEmpty()) "无正文" else if (text.length <= 80) text else text.take(80) + "…"
 }
 
@@ -268,7 +298,7 @@ fun InboxScopePickerDialog(
                     MochiListSection {
                         items.forEach { item ->
                             MochiListRow(
-                                title = item.title,
+                                title = item.title.ifBlank { "无标题" },
                                 subtitle = inboxPreview(item.body),
                                 leading = { MochiLucideIcon("inbox") },
                                 checked = item.id in selected,

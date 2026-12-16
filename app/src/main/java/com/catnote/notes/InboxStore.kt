@@ -46,7 +46,7 @@ object InboxStore {
         source: String = "new",
     ): InboxItem = InboxItem(
         id = newId(),
-        title = title.ifBlank { "无标题" },
+        title = title.trim(),
         body = body,
         category = category,
         createdAt = System.currentTimeMillis(),
@@ -69,7 +69,7 @@ object InboxStore {
     fun update(ctx: Context, id: String, title: String, body: String) {
         runCatching {
             val item = get(ctx, id) ?: return@runCatching
-            item.title = title.ifBlank { "无标题" }
+            item.title = title.trim()
             item.body = body
             save(ctx, item)
         }

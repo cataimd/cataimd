@@ -35,7 +35,7 @@ cataimd 是一款 Android 本地 Markdown 笔记应用。笔记直接存成所�
 
 ## 整理和检索
 
-- 分类管理：新建分类、移动笔记、查看分类内笔记数量。
+- 分类管理：首页是 Obsidian 风格文件树，分类可展开显示笔记，根目录笔记直接放在顶层；支持新建分类、移动笔记、查看分类内笔记数量。
 - 置顶常用笔记；排序方式包括修改时间、名称 A→Z、名称 Z→A。
 - 标题和正文全文搜索；从搜索结果进入笔记时，正文会高亮匹配关键词。
 - 回收站支持恢复到原分类、永久删除和一键清空。
@@ -105,7 +105,7 @@ RelatedNotes.kt              相关笔记推荐
 Table.kt                     Markdown 表格可视化编辑
 TocSheet.kt                  文章目录面板
 ProofSheet.kt                设定校对面板
-NotesScreen.kt               笔记主页、分类、列表和搜索
+NotesScreen.kt               笔记主页、分类文件树和搜索
 EditorScreen.kt              编辑器、阅读/编辑模式、格式工具栏、撤销重做
 NewNoteScreen.kt             新建笔记页
 AiScreen.kt                  AI 助手页

@@ -1,13 +1,14 @@
 package com.catnote.notes
 
 /**
- * 笔记主页：搜索框、分类列表（含回收站入口、标题右侧统一排序入口）、笔记列表。
- * 笔记支持右滑删除（进回收站）、长按菜单（置顶 / 移动分类 / 分享 / 重命名 / 删除），
- * 关键词搜不到时还能让 AI 理解全部笔记后给出总结。
+ * 笔记主页：搜索、中转站/回收站入口、Obsidian 风格分类树。
+ * 分类可展开、默认收起，展开后缩进显示笔记；没有分类的笔记直接作为顶层条目。
+ * 没有「全部笔记」入口；笔记仍支持右滑删除、长按菜单，搜索不到时还能让 AI 总结。
  */
 
 
 import android.content.Context
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -40,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toPersistentList
@@ -49,6 +52,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import ui.feice.mochi.basic.MochiActivityIndicator
+import ui.feice.mochi.basic.MochiBarButton
+import ui.feice.mochi.basic.MochiBarGroup
+import ui.feice.mochi.basic.MochiBarGroupItem
 import ui.feice.mochi.basic.MochiBarIconButton
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonColors
@@ -68,6 +74,7 @@ import ui.feice.mochi.basic.MochiToastState
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.icons.MochiIconStyle
 import ui.feice.mochi.icons.MochiLucideIcon
+import ui.feice.mochi.list.MochiListCard
 import ui.feice.mochi.list.MochiListDefaults
 import ui.feice.mochi.list.MochiListRow
 import ui.feice.mochi.list.MochiListSection
@@ -88,6 +95,32 @@ private val ROW_DIVIDER_INSET =
 private fun formatDate(ts: Long): String {
     if (ts <= 0L) return ""
     return SimpleDateFormat("M月d日", Locale.getDefault()).format(Date(ts))
+}
+
+/** 首页树里各处的笔记排序：名称按中文拼音，其它按时间；置顶永远排最前。 */
+private fun sortNotes(notes: List<Note>, pinned: Set<String>, sortMode: Int): List<Note> {
+    val collator = java.text.Collator.getInstance(Locale.CHINESE)
+    val sorted = when (sortMode) {
+        1 -> notes.sortedWith { a, b -> collator.compare(a.title, b.title) }
+        2 -> notes.sortedWith { a, b -> collator.compare(b.title, a.title) }
+        else -> notes.sortedByDescending { it.lastModified }
+    }
+    return sorted.sortedByDescending { it.uri in pinned }
+}
+
+/** 分类树的展开状态：记住哪些分类正展开，页面重建后保持。 */
+private object ExpandState {
+    private const val PREFS = "catnote"
+    private const val KEY = "expandedCategories"
+
+    fun load(context: Context): Set<String> =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getStringSet(KEY, emptySet())?.toSet() ?: emptySet()
+
+    fun save(context: Context, expanded: Set<String>) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putStringSet(KEY, expanded).apply()
+    }
 }
 
 /** 笔记列表缓存索引：冷启动先显示上次快照，后台刷新后再覆盖，避免闪空列表。 */
@@ -168,12 +201,20 @@ fun NotesTab(
     onOpenSettings: () -> Unit,
     onOpenAi: () -> Unit,
     onNewNote: () -> Unit,
+    inboxTopRight: MutableState<Boolean>,
+    trashTopRight: MutableState<Boolean>,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
-    var category by rememberSaveable { mutableStateOf<String?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
+    // 分类展开状态用 SharedPreferences 记住；默认全部收起
+    var expandedCategories by remember { mutableStateOf(ExpandState.load(context)) }
+    val toggleCategory: (String) -> Unit = { name ->
+        val next = if (name in expandedCategories) expandedCategories - name else expandedCategories + name
+        expandedCategories = next
+        ExpandState.save(context, next)
+    }
     var aiSearchOpen by remember { mutableStateOf(false) }
     var aiLoading by remember { mutableStateOf(false) }
     var aiSummary by remember { mutableStateOf<String?>(null) }
@@ -182,7 +223,6 @@ fun NotesTab(
     var pendingTarget by remember { mutableStateOf<EditorTarget?>(null) }
     var pendingDeleteCategory by remember { mutableStateOf<String?>(null) }
     var pendingRenameCategory by remember { mutableStateOf<String?>(null) }
-    var pendingColorCategory by remember { mutableStateOf<String?>(null) }
     var pendingDeleteNote by remember { mutableStateOf<Note?>(null) }
     var pendingRenameNote by remember { mutableStateOf<Note?>(null) }
     var showNewCategory by remember { mutableStateOf(false) }
@@ -213,9 +253,11 @@ fun NotesTab(
     val trashCount by produceState<Int?>(null, trashRefresh.value) {
         value = withContext(Dispatchers.IO) { TrashRepository.list(context).size }
     }
-    // 中转站条数：只作分类卡片首行的角标，不参与笔记搜索 / AI / 图谱
+    // 中转站条数：只作中转站入口的角标，不参与笔记搜索 / AI / 图谱
     val inboxCount by produceState<Int?>(null, refresh, extRefresh) {
-        value = withContext(Dispatchers.IO) { InboxStore.list(context).size }
+        value = withContext(Dispatchers.IO) {
+            InboxStore.list(context).count { it.status == INBOX_PENDING }
+        }
     }
     // 扫描文件树 / 全文搜索都放 IO 线程；冷启动先读缓存快照显示，避免闪空列表
     val cachedNotes = remember { NoteCache.load(context) }
@@ -230,7 +272,8 @@ fun NotesTab(
     val pinned by produceState(emptySet<String>(), refresh, extRefresh) {
         value = withContext(Dispatchers.IO) { Prefs.getPinnedNotes(context) }
     }
-    val notes by produceState<List<Note>?>(null, refresh, extRefresh, query, category, pinned, sortMode, allNotes) {
+    // 搜索用：按关键词筛选并排序；首页分类树另用 allNotes 分组
+    val notes by produceState<List<Note>?>(null, refresh, extRefresh, query, pinned, sortMode, allNotes) {
         val all = allNotes
         value = if (all == null) {
             null
@@ -241,18 +284,11 @@ fun NotesTab(
                 n.title.contains(q, ignoreCase = true) ||
                     runCatching { NoteRepository.read(context, n.uri).contains(q, ignoreCase = true) }.getOrDefault(false)
             }
-            val inCategory = if (category.isNullOrBlank()) filtered
-            else filtered.filter { it.folder == category || it.folder.startsWith("$category/") }
-            // 名称排序用中文拼音（A→Z / Z→A），其它按添加时间（新的在前）
-            val collator = java.text.Collator.getInstance(Locale.CHINESE)
-            val sorted = when (sortMode) {
-                1 -> inCategory.sortedWith { a, b -> collator.compare(a.title, b.title) }
-                2 -> inCategory.sortedWith { a, b -> collator.compare(b.title, a.title) }
-                else -> inCategory.sortedByDescending { it.lastModified }
-            }
-            // 置顶的排在最上面（组内仍按当前排序）
-            sorted.sortedByDescending { it.uri in pinned }
+            sortNotes(filtered, pinned, sortMode)
         }
+    }
+    val sortedTreeNotes = remember(allNotes, pinned, sortMode) {
+        sortNotes(allNotes.orEmpty(), pinned, sortMode)
     }
 
     val moveNote: (Note, String?) -> Unit = { n, target ->
@@ -263,6 +299,130 @@ fun NotesTab(
             toast.show("已移动到 ${target ?: "无分类"}")
         } else {
             toast.show("移动失败")
+        }
+    }
+
+    // 笔记行：搜索结果和分类树共用；滑动删除 / 长按菜单 / 置顶保持不变
+    val NoteItem: @Composable (Note, Dp, Boolean) -> Unit = { n, indent, inTree ->
+        val preview by produceState<String?>(null, n.uri, refresh) {
+            value = withContext(Dispatchers.IO) {
+                NoteRepository.readPreview(context, n.uri)
+                    .takeIf { it.isNotBlank() && !it.equals(n.title, ignoreCase = true) }
+            }
+        }
+        val isPinned = n.uri in pinned
+        val noteCats = categories.orEmpty()
+        val rowColors = MochiListDefaults.colors()
+        // 树里不要文档图标，只留文字；搜索结果仍保留图标
+        val leadingIcon: (@Composable () -> Unit)? =
+            if (inTree) null else { { MochiLucideIcon("file-text") } }
+        val menuItems = remember(n.uri, noteCats, n.folder, isPinned) {
+            val moveTargets = buildList {
+                if (n.folder.isNotBlank()) {
+                    add(MochiItem("无分类", onClick = { moveNote(n, null) }))
+                }
+                noteCats.filter { it != n.folder }.forEach { c ->
+                    add(
+                        MochiItem(
+                            c,
+                            icon = { MochiLucideIcon("folder", tint = it) },
+                            onClick = { moveNote(n, c) },
+                        ),
+                    )
+                }
+            }.toPersistentList()
+            buildList {
+                add(
+                    MochiItem(
+                        if (isPinned) "取消置顶" else "置顶",
+                        icon = {
+                            MochiLucideIcon(if (isPinned) "pin-off" else "pin", tint = it)
+                        },
+                        onClick = {
+                            val nowPinned = Prefs.togglePinned(context, n.uri)
+                            refresh++
+                            toast.show(if (nowPinned) "已置顶" else "已取消置顶")
+                        },
+                    ),
+                )
+                add(
+                    MochiItem(
+                        "问 AI",
+                        icon = { MochiLucideIcon("bot", tint = it) },
+                        onClick = {
+                            aiScope.noteUri = n.uri
+                            aiScope.noteTitle = n.title
+                            aiScope.category = null
+                            onOpenAi()
+                        },
+                    ),
+                )
+                if (moveTargets.isNotEmpty()) {
+                    add(
+                        MochiItem(
+                            "移动到分类",
+                            icon = { MochiLucideIcon("folder-input", tint = it) },
+                            submenu = moveTargets,
+                        ),
+                    )
+                }
+                add(
+                    MochiItem(
+                        "分享",
+                        icon = { MochiLucideIcon("share-2", tint = it) },
+                        onClick = {
+                            shareMarkdown(context, n.title, NoteRepository.read(context, n.uri))
+                        },
+                    ),
+                )
+                add(
+                    MochiItem(
+                        "重命名",
+                        icon = { MochiLucideIcon("square-pen", tint = it) },
+                        onClick = { pendingRenameNote = n },
+                    ),
+                )
+                add(
+                    MochiItem(
+                        "删除",
+                        destructive = true,
+                        divider = true,
+                        icon = { MochiLucideIcon("trash", tint = it) },
+                        onClick = { pendingDeleteNote = n },
+                    ),
+                )
+            }.toPersistentList()
+        }
+        MochiSwipeRow(
+            actions = persistentListOf(
+                MochiSwipeAction(
+                    label = "",
+                    color = MochiTheme.colorScheme.error,
+                    onClick = { pendingDeleteNote = n },
+                    icon = { tint -> MochiLucideIcon("trash", size = 18.dp, tint = tint) },
+                ),
+            ),
+            background = if (inTree) Color.Transparent else rowColors.container,
+            dividerInset = ROW_DIVIDER_INSET + indent,
+        ) {
+            MochiContextMenu(items = menuItems, blurBackdrop = false) {
+                MochiListRow(
+                    title = n.title,
+                    subtitle = if (inTree) null else preview,
+                    value = if (inTree) null else formatDate(n.lastModified),
+                    leading = leadingIcon,
+                    chevron = !inTree,
+                    modifier = if (inTree) {
+                        Modifier.padding(start = indent).height(36.dp)
+                    } else {
+                        Modifier.padding(start = indent)
+                    },
+                    onClick = {
+                        Prefs.setSearchHighlight(context, query.trim().takeIf { it.isNotBlank() })
+                        pendingTarget = EditorTarget(n.uri, n.folder, n.title)
+                    },
+                )
+            }
         }
     }
 
@@ -334,197 +494,77 @@ fun NotesTab(
         }
     }
 
-    // 页面纯色 backdrop：分类/笔记长按菜单走液态玻璃，不再白底
+    // 页面纯色 backdrop：分类/笔记长按菜单走液态玻璃
     GlassPage {
-    MochiLazyCompactTitleScaffold(
-        title = "笔记",
-        searchBar = {
-            MochiSearchBar(
-                query = query,
-                onQueryChange = { query = it },
-                placeholder = "搜索笔记",
-                onSearch = {
-                    if (query.isNotBlank()) {
-                        val n = notes.orEmpty()
-                        toast.show(if (n.isEmpty()) "没有找到相关笔记" else "找到 ${n.size} 篇笔记")
+        MochiLazyCompactTitleScaffold(
+            title = "笔记",
+            actions = {
+                val topInbox = inboxTopRight.value
+                val topTrash = trashTopRight.value
+                if (topInbox && topTrash) {
+                    MochiBarGroup {
+                        MochiBarGroupItem(onClick = { nav.push("inbox") }) {
+                            MochiLucideIcon("inbox", size = 22.dp, contentDescription = "中转站")
+                        }
+                        MochiBarGroupItem(onClick = { nav.push("trash") }) {
+                            MochiLucideIcon("trash", size = 22.dp, contentDescription = "回收站")
+                        }
                     }
-                },
-            )
-        },
-        onRefresh = { refresh++ },
-    ) {
-        when {
-            !hasStorage -> item {
-                MochiEmptyState(
-                    title = "选择存储位置",
-                    message = "笔记会以 Markdown 文件保存在你选择的本地文件夹里。",
-                    icon = { MochiLucideIcon("folder-open", size = 48.dp) },
-                    action = { MochiButton(onClick = onOpenSettings) { Text("选择文件夹") } },
-                )
-            }
-
-            notes == null -> item {
-                MochiSkeleton(loading = true) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        repeat(6) {
-                            Box(Modifier.fillMaxWidth().height(52.dp))
+                } else {
+                    if (topInbox) {
+                        MochiBarIconButton(onClick = { nav.push("inbox") }) {
+                            MochiLucideIcon("inbox", size = 22.dp, contentDescription = "中转站")
+                        }
+                    }
+                    if (topTrash) {
+                        MochiBarIconButton(onClick = { nav.push("trash") }) {
+                            MochiLucideIcon("trash", size = 22.dp, contentDescription = "回收站")
                         }
                     }
                 }
-            }
-
-            notes.orEmpty().isEmpty() && query.isBlank() && category == null -> item {
-                MochiEmptyState(
-                    title = "还没有笔记",
-                    message = "点底部「新建」马上开始写，或先创建分类。",
-                    icon = { MochiLucideIcon("file-text", size = 48.dp) },
-                    action = { MochiButton(onClick = onNewNote) { Text("新建笔记") } },
+            },
+            searchBar = {
+                MochiSearchBar(
+                    query = query,
+                    onQueryChange = { query = it },
+                    placeholder = "搜索笔记",
+                    onSearch = {
+                        if (query.isNotBlank()) {
+                            val n = notes.orEmpty()
+                            toast.show(if (n.isEmpty()) "没有找到相关笔记" else "找到 ${n.size} 篇笔记")
+                        }
+                    },
                 )
-            }
+            },
+            onRefresh = { refresh++ },
+        ) {
+            val loading = allNotes == null || categories == null ||
+                (query.isNotBlank() && notes == null)
+            when {
+                !hasStorage -> item {
+                    MochiEmptyState(
+                        title = "选择存储位置",
+                        message = "笔记会以 Markdown 文件保存在你选择的本地文件夹里。",
+                        icon = { MochiLucideIcon("folder-open", size = 48.dp) },
+                        action = { MochiButton(onClick = onOpenSettings) { Text("选择文件夹") } },
+                    )
+                }
 
-            else -> {
-                // 到这里已加载完成（非空）；orEmpty 只为消除可空类型
-                val list = notes.orEmpty()
-                val all = allNotes.orEmpty()
-                val cats = categories.orEmpty()
-                // 分类标题和分类卡片放在同一项里：间距就是普通分组标题的 10dp，不会离卡片老远
-                item {
-                    Column(Modifier.fillMaxWidth()) {
-                        // 「分类」标题在最左，最右边一个新建分类图标按钮（和排序按钮同款小白圆钮）
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = MochiListDefaults.TextRowPadding)
-                                .padding(bottom = MochiListDefaults.HeaderGap),
-                            verticalAlignment = Alignment.CenterVertically,
+                loading -> item {
+                    MochiSkeleton(loading = true) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text(
-                                "分类",
-                                style = MochiTheme.textStyles.navTitle,
-                                color = MochiTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.weight(1f))
-                            MochiIconButton(
-                                onClick = { showNewCategory = true },
-                                size = 30.dp,
-                                colors = MochiButtonColors(
-                                    container = if (MochiTheme.colorScheme.isDark) {
-                                        MochiTheme.colorScheme.surfaceContainerHighest
-                                    } else {
-                                        Color.White
-                                    },
-                                    content = MochiTheme.colorScheme.onSurface,
-                                    outline = Color.Transparent,
-                                    pressedContainer = Color.Transparent,
-                                    glow = Color.White.copy(alpha = if (MochiTheme.colorScheme.isDark) 0.16f else 0.3f),
-                                    disabledContainer = if (MochiTheme.colorScheme.isDark) {
-                                        MochiTheme.colorScheme.surfaceContainerHighest
-                                    } else {
-                                        Color.White
-                                    },
-                                    disabledContent = MochiTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-                                ),
-                            ) {
-                                MochiLucideIcon("folder-plus", size = 16.dp, contentDescription = "新建分类")
-                            }
-                        }
-                        MochiListSection {
-                            // 中转站：不是分类，固定第一行；inbox 图标 + 篇数 + 箭头，长按无菜单
-                            MochiListRow(
-                                title = "中转站",
-                                leading = { MochiLucideIcon("inbox") },
-                                value = inboxCount?.let { if (it > 0) "$it 条" else null },
-                                chevron = true,
-                                onClick = { nav.push("inbox") },
-                            )
-                            MochiListRow(
-                                title = "全部笔记",
-                                checked = category == null,
-                                leading = { MochiLucideIcon("notebook-text") },
-                                value = all.size.let { if (it > 0) "$it 篇" else null },
-                                onClick = { category = null },
-                            )
-                            MochiListRow(
-                                title = "回收站",
-                                leading = { MochiLucideIcon("trash") },
-                                value = trashCount?.let { if (it > 0) "$it 篇" else null },
-                                chevron = true,
-                                onClick = { nav.push("trash") },
-                            )
-                            cats.forEach { c ->
-                                key(c) {
-                                    // 分类长按菜单：问 AI / 重命名 / 删除（不支持分享、置顶）
-                                    val catMenuItems = remember(c) {
-                                        persistentListOf(
-                                            MochiItem(
-                                                "问 AI",
-                                                icon = { MochiLucideIcon("bot", tint = it) },
-                                                onClick = {
-                                                    aiScope.noteUri = null
-                                                    aiScope.noteTitle = null
-                                                    aiScope.category = c
-                                                    onOpenAi()
-                                                },
-                                            ),
-                                            MochiItem(
-                                                "颜色",
-                                                icon = { MochiLucideIcon("palette", tint = it) },
-                                                onClick = { pendingColorCategory = c },
-                                            ),
-                                            MochiItem(
-                                                "重命名",
-                                                icon = { MochiLucideIcon("square-pen", tint = it) },
-                                                onClick = { pendingRenameCategory = c },
-                                            ),
-                                            MochiItem(
-                                                "删除",
-                                                destructive = true,
-                                                divider = true,
-                                                icon = { MochiLucideIcon("trash", tint = it) },
-                                                onClick = { pendingDeleteCategory = c },
-                                            ),
-                                        )
-                                    }
-                                    MochiSwipeRow(
-                                        actions = persistentListOf(
-                                            MochiSwipeAction(
-                                                label = "",
-                                                color = MochiTheme.colorScheme.error,
-                                                onClick = { pendingDeleteCategory = c },
-                                                icon = { tint -> MochiLucideIcon("trash", size = 18.dp, tint = tint) },
-                                            ),
-                                        ),
-                                        dividerInset = ROW_DIVIDER_INSET,
-                                    ) {
-                                        MochiContextMenu(items = catMenuItems) {
-                                            MochiListRow(
-                                                title = c,
-                                                checked = category == c,
-                                                leading = {
-                                                    val tint = CategoryColors.get(context, c)
-                                                    if (tint != null) {
-                                                        MochiLucideIcon("folder", style = MochiIconStyle.Filled, tint = tint)
-                                                    } else {
-                                                        MochiLucideIcon("folder")
-                                                    }
-                                                },
-                                                value = all.count {
-                                                    it.folder == c || it.folder.startsWith("$c/")
-                                                }.let { if (it > 0) "$it 篇" else null },
-                                                onClick = { category = c },
-                                            )
-                                        }
-                                    }
-                                }
+                            repeat(6) {
+                                Box(Modifier.fillMaxWidth().height(52.dp))
                             }
                         }
                     }
                 }
 
-                if (query.isNotBlank() && hasStorage) {
+                query.isNotBlank() -> {
+                    val results = notes.orEmpty()
                     item {
                         MochiListSection {
                             MochiListRow(
@@ -536,176 +576,293 @@ fun NotesTab(
                             )
                         }
                     }
-                }
-
-                if (list.isEmpty()) {
-                    item {
-                        MochiEmptyState(
-                            title = "没有找到笔记",
-                            message = "换个关键词或分类试试。",
-                            icon = { MochiLucideIcon("search-x", size = 48.dp) },
-                        )
-                    }
-                } else {
-                    item {
-                        Column(Modifier.fillMaxWidth()) {
-                        // 列表标题：左边是当前分类名，右边统一的排序入口（和 AI 页附件同款弹层）
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = MochiListDefaults.TextRowPadding)
-                                .padding(bottom = MochiListDefaults.HeaderGap),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                if (query.isNotBlank()) "找到 ${list.size} 篇" else category ?: "全部笔记",
-                                style = MochiTheme.textStyles.navTitle,
-                                color = MochiTheme.colorScheme.onSurfaceVariant,
+                    if (results.isEmpty()) {
+                        item {
+                            MochiEmptyState(
+                                title = "没有找到笔记",
+                                message = "换个关键词或分类试试。",
+                                icon = { MochiLucideIcon("search-x", size = 48.dp) },
                             )
-                            Spacer(Modifier.weight(1f))
-                            MochiIconDropdown(
-                                expanded = sortMenuOpen,
-                                onExpandedChange = { sortMenuOpen = it },
-                                items = sortItems,
-                                onItemClick = {},
-                                size = 30.dp,
-                            ) {
-                                MochiLucideIcon("arrow-up-down", size = 16.dp, contentDescription = "排序方式")
-                            }
                         }
-                        MochiListSection {
-                            list.forEach { n ->
-                                key(n.uri) {
-                                    val preview by produceState<String?>(null, n.uri, refresh) {
-                                        value = withContext(Dispatchers.IO) {
-                                            NoteRepository.readPreview(context, n.uri)
-                                                .takeIf { it.isNotBlank() && !it.equals(n.title, ignoreCase = true) }
-                                        }
-                                    }
-                                    val isPinned = n.uri in pinned
-                                    val menuItems = remember(n.uri, cats, n.folder, isPinned) {
-                                        val moveTargets = buildList {
-                                            if (n.folder.isNotBlank()) {
-                                                add(MochiItem("无分类", onClick = { moveNote(n, null) }))
-                                            }
-                                            cats.filter { it != n.folder }.forEach { c ->
-                                                add(
-                                                    MochiItem(
-                                                        c,
-                                                        icon = { MochiLucideIcon("folder", tint = it) },
-                                                        onClick = { moveNote(n, c) },
-                                                    ),
-                                                )
-                                            }
-                                        }.toPersistentList()
-                                        buildList {
-                                            add(
-                                                MochiItem(
-                                                    if (isPinned) "取消置顶" else "置顶",
-                                                    icon = {
-                                                        MochiLucideIcon(if (isPinned) "pin-off" else "pin", tint = it)
-                                                    },
-                                                    onClick = {
-                                                        val nowPinned = Prefs.togglePinned(context, n.uri)
-                                                        refresh++
-                                                        toast.show(if (nowPinned) "已置顶" else "已取消置顶")
-                                                    },
-                                                ),
-                                            )
-                                            add(
-                                                MochiItem(
-                                                    "问 AI",
-                                                    icon = { MochiLucideIcon("bot", tint = it) },
-                                                    onClick = {
-                                                        aiScope.noteUri = n.uri
-                                                        aiScope.noteTitle = n.title
-                                                        aiScope.category = null
-                                                        onOpenAi()
-                                                    },
-                                                ),
-                                            )
-                                            if (moveTargets.isNotEmpty()) {
-                                                add(
-                                                    MochiItem(
-                                                        "移动到分类",
-                                                        icon = { MochiLucideIcon("folder-input", tint = it) },
-                                                        submenu = moveTargets,
-                                                    ),
-                                                )
-                                            }
-                                            add(
-                                                MochiItem(
-                                                    "分享",
-                                                    icon = { MochiLucideIcon("share-2", tint = it) },
-                                                    onClick = {
-                                                        shareMarkdown(context, n.title, NoteRepository.read(context, n.uri))
-                                                    },
-                                                ),
-                                            )
-                                            add(
-                                                MochiItem(
-                                                    "重命名",
-                                                    icon = { MochiLucideIcon("square-pen", tint = it) },
-                                                    onClick = { pendingRenameNote = n },
-                                                ),
-                                            )
-                                            add(
-                                                MochiItem(
-                                                    "删除",
-                                                    destructive = true,
-                                                    divider = true,
-                                                    icon = { MochiLucideIcon("trash", tint = it) },
-                                                    onClick = { pendingDeleteNote = n },
-                                                ),
-                                            )
-                                        }.toPersistentList()
-                                    }
-                                    MochiSwipeRow(
-                                        actions = persistentListOf(
-                                            MochiSwipeAction(
-                                                label = "",
-                                                color = MochiTheme.colorScheme.error,
-                                                onClick = { pendingDeleteNote = n },
-                                                icon = { tint -> MochiLucideIcon("trash", size = 18.dp, tint = tint) },
-                                            ),
-                                        ),
-                                        dividerInset = ROW_DIVIDER_INSET,
+                    } else {
+                        item {
+                            Column(Modifier.fillMaxWidth()) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = MochiListDefaults.TextRowPadding)
+                                        .padding(bottom = MochiListDefaults.HeaderGap),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "找到 ${results.size} 篇",
+                                        style = MochiTheme.textStyles.navTitle,
+                                        color = MochiTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    MochiIconDropdown(
+                                        expanded = sortMenuOpen,
+                                        onExpandedChange = { sortMenuOpen = it },
+                                        items = sortItems,
+                                        onItemClick = {},
+                                        size = 30.dp,
                                     ) {
-                                        MochiContextMenu(items = menuItems) {
-                                            MochiListRow(
-                                                title = n.title,
-                                                subtitle = preview,
-                                                value = formatDate(n.lastModified),
-                                                leading = { MochiLucideIcon("file-text") },
-                                                titleTrailing = if (isPinned) {
-                                                    {
-                                                        MochiLucideIcon(
-                                                            "pin",
-                                                            size = 14.dp,
-                                                            tint = MochiTheme.colorScheme.onSurfaceVariant,
-                                                            contentDescription = "已置顶",
-                                                        )
-                                                    }
-                                                } else {
-                                                    null
-                                                },
-                                                chevron = true,
-                                                onClick = {
-                                                    Prefs.setSearchHighlight(context, query.trim().takeIf { it.isNotBlank() })
-                                                    pendingTarget = EditorTarget(n.uri, n.folder, n.title)
-                                                },
-                                            )
-                                        }
+                                        MochiLucideIcon("arrow-up-down", size = 16.dp, contentDescription = "排序方式")
+                                    }
+                                }
+                                MochiListSection {
+                                    results.forEach { n ->
+                                        key(n.uri) { NoteItem(n, 0.dp, false) }
                                     }
                                 }
                             }
                         }
+                    }
+                }
+
+                else -> {
+                    val all = allNotes.orEmpty()
+                    val cats = categories.orEmpty()
+                    val rootNotes = sortedTreeNotes.filter { it.folder.isBlank() }
+                    val inboxInList = !inboxTopRight.value
+                    val trashInList = !trashTopRight.value
+                    item {
+                        Column(Modifier.fillMaxWidth()) {
+                            if (inboxInList && trashInList) {
+                                // 两个入口都在当前位置时，仍作为一组普通入口
+                                MochiListSection {
+                                    MochiListRow(
+                                        title = "中转站",
+                                        leading = { MochiLucideIcon("inbox") },
+                                        value = inboxCount?.let { if (it > 0) "$it 条" else null },
+                                        chevron = true,
+                                        onClick = { nav.push("inbox") },
+                                    )
+                                    MochiListRow(
+                                        title = "回收站",
+                                        leading = { MochiLucideIcon("trash") },
+                                        value = trashCount?.let { if (it > 0) "$it 篇" else null },
+                                        chevron = true,
+                                        onClick = { nav.push("trash") },
+                                    )
+                                }
+
+                                Spacer(Modifier.height(20.dp))
+                            }
+
+                            // 分类标题：左边小标题，右边排序 + 新建分类
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = MochiListDefaults.TextRowPadding)
+                                    .padding(bottom = MochiListDefaults.HeaderGap),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "分类",
+                                    style = MochiTheme.textStyles.navTitle,
+                                    color = MochiTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.weight(1f))
+                                MochiIconDropdown(
+                                    expanded = sortMenuOpen,
+                                    onExpandedChange = { sortMenuOpen = it },
+                                    items = sortItems,
+                                    onItemClick = {},
+                                    size = 30.dp,
+                                ) {
+                                    MochiLucideIcon("arrow-up-down", size = 16.dp, contentDescription = "排序方式")
+                                }
+                                Spacer(Modifier.size(8.dp))
+                                MochiIconButton(
+                                    onClick = { showNewCategory = true },
+                                    size = 30.dp,
+                                    colors = MochiButtonColors(
+                                        container = if (MochiTheme.colorScheme.isDark) {
+                                            MochiTheme.colorScheme.surfaceContainerHighest
+                                        } else {
+                                            Color.White
+                                        },
+                                        content = MochiTheme.colorScheme.onSurface,
+                                        outline = Color.Transparent,
+                                        pressedContainer = Color.Transparent,
+                                        glow = Color.White.copy(alpha = if (MochiTheme.colorScheme.isDark) 0.16f else 0.3f),
+                                        disabledContainer = if (MochiTheme.colorScheme.isDark) {
+                                            MochiTheme.colorScheme.surfaceContainerHighest
+                                        } else {
+                                            Color.White
+                                        },
+                                        disabledContent = MochiTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                                    ),
+                                ) {
+                                    MochiLucideIcon("folder-plus", size = 16.dp, contentDescription = "新建分类")
+                                }
+                            }
+
+                            if (cats.isEmpty()) {
+                                Text(
+                                    "还没有分类",
+                                    style = MochiTheme.textStyles.subhead,
+                                    color = MochiTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = MochiListDefaults.TextRowPadding),
+                                )
+                            }
+
+                            if ((inboxInList != trashInList) || cats.isNotEmpty() || rootNotes.isNotEmpty()) {
+                                // 视觉上没有圆角卡片：透明 MochiListCard + 关分割线；点击/长按/滑动仍由 mochi 的行组件提供
+                                val treeListColors = MochiListDefaults.colors(container = Color.Transparent)
+                                MochiListCard(
+                                    colors = treeListColors,
+                                    showDividers = false,
+                                ) {
+                                    if (inboxInList != trashInList) {
+                                        if (inboxInList) {
+                                            MochiListRow(
+                                                title = "中转站",
+                                                leading = { MochiLucideIcon("inbox") },
+                                                value = inboxCount?.let { if (it > 0) "$it 条" else null },
+                                                chevron = true,
+                                                modifier = Modifier.height(40.dp),
+                                                onClick = { nav.push("inbox") },
+                                            )
+                                        } else {
+                                            MochiListRow(
+                                                title = "回收站",
+                                                leading = { MochiLucideIcon("trash") },
+                                                value = trashCount?.let { if (it > 0) "$it 篇" else null },
+                                                chevron = true,
+                                                modifier = Modifier.height(40.dp),
+                                                onClick = { nav.push("trash") },
+                                            )
+                                        }
+                                    }
+                                    cats.forEach { c ->
+                                        key(c) {
+                                            val isExpanded = c in expandedCategories
+                                            val arrowRotation by animateFloatAsState(
+                                                targetValue = if (isExpanded) 90f else 0f,
+                                                label = "categoryArrow",
+                                            )
+                                            // 分类长按菜单：上移/下移 → 分隔线 → 问 AI/重命名 → 分隔线 → 删除
+                                            val catMenuItems = remember(c, cats) {
+                                                val index = cats.indexOf(c)
+                                                val canMoveUp = index > 0
+                                                val canMoveDown = index >= 0 && index < cats.lastIndex
+                                                buildList {
+                                                    if (canMoveUp) {
+                                                        add(
+                                                            MochiItem(
+                                                                "上移",
+                                                                icon = { MochiLucideIcon("arrow-up", tint = it) },
+                                                                onClick = {
+                                                                    if (CategoryOrder.move(context, cats, c, -1)) refresh++
+                                                                },
+                                                            ),
+                                                        )
+                                                    }
+                                                    if (canMoveDown) {
+                                                        add(
+                                                            MochiItem(
+                                                                "下移",
+                                                                icon = { MochiLucideIcon("arrow-down", tint = it) },
+                                                                onClick = {
+                                                                    if (CategoryOrder.move(context, cats, c, 1)) refresh++
+                                                                },
+                                                            ),
+                                                        )
+                                                    }
+                                                    add(
+                                                        MochiItem(
+                                                            "问 AI",
+                                                            divider = canMoveUp || canMoveDown,
+                                                            icon = { MochiLucideIcon("bot", tint = it) },
+                                                            onClick = {
+                                                                aiScope.noteUri = null
+                                                                aiScope.noteTitle = null
+                                                                aiScope.category = c
+                                                                onOpenAi()
+                                                            },
+                                                        ),
+                                                    )
+                                                    add(
+                                                        MochiItem(
+                                                            "重命名",
+                                                            icon = { MochiLucideIcon("square-pen", tint = it) },
+                                                            onClick = { pendingRenameCategory = c },
+                                                        ),
+                                                    )
+                                                    add(
+                                                        MochiItem(
+                                                            "删除",
+                                                            destructive = true,
+                                                            divider = true,
+                                                            icon = { MochiLucideIcon("trash", tint = it) },
+                                                            onClick = { pendingDeleteCategory = c },
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                            MochiSwipeRow(
+                                                actions = persistentListOf(
+                                                    MochiSwipeAction(
+                                                        label = "",
+                                                        color = MochiTheme.colorScheme.error,
+                                                        onClick = { pendingDeleteCategory = c },
+                                                        icon = { tint -> MochiLucideIcon("trash", size = 18.dp, tint = tint) },
+                                                    ),
+                                                ),
+                                                background = Color.Transparent,
+                                                dividerInset = ROW_DIVIDER_INSET,
+                                            ) {
+                                                MochiContextMenu(items = catMenuItems, blurBackdrop = false) {
+                                                    MochiListRow(
+                                                        title = c,
+                                                        value = all.count {
+                                                            it.folder == c || it.folder.startsWith("$c/")
+                                                        }.let { if (it > 0) "$it 篇" else null },
+                                                        modifier = Modifier.height(40.dp),
+                                                        leading = {
+                                                            MochiLucideIcon(
+                                                                "chevron-right",
+                                                                modifier = Modifier.rotate(arrowRotation),
+                                                                size = 14.dp,
+                                                                tint = MochiTheme.colorScheme.onSurfaceVariant,
+                                                            )
+                                                        },
+                                                        onClick = { toggleCategory(c) },
+                                                    )
+                                                }
+                                            }
+                                            if (isExpanded) {
+                                                sortedTreeNotes
+                                                    .filter { it.folder == c || it.folder.startsWith("$c/") }
+                                                    .forEach { n ->
+                                                        key(n.uri) { NoteItem(n, 64.dp, true) }
+                                                    }
+                                            }
+                                        }
+                                    }
+                                    // 根目录（没有分类）的笔记直接作为顶层条目，排在分类之后
+                                    rootNotes.forEach { n ->
+                                        key(n.uri) { NoteItem(n, 40.dp, true) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (all.isEmpty()) {
+                        item {
+                            MochiEmptyState(
+                                title = "还没有笔记",
+                                message = "点底部「新建」马上开始写，或先创建分类。",
+                                icon = { MochiLucideIcon("file-text", size = 48.dp) },
+                                action = { MochiButton(onClick = onNewNote) { Text("新建笔记") } },
+                            )
                         }
                     }
                 }
             }
         }
-    }
 
     if (aiSearchOpen) {
         MochiDialog(
@@ -784,8 +941,12 @@ fun NotesTab(
                 MochiDialogAction("取消", MochiDialogActionRole.Cancel),
                 MochiDialogAction("删除", MochiDialogActionRole.Destructive) {
                     if (NoteRepository.deleteFolder(context, deletingCategory)) {
-                        if (category == deletingCategory) category = null
+                        if (deletingCategory in expandedCategories) {
+                            expandedCategories = expandedCategories - deletingCategory
+                            ExpandState.save(context, expandedCategories)
+                        }
                         CategoryColors.remove(context, deletingCategory)
+                        CategoryOrder.remove(context, deletingCategory)
                         refresh++
                         toast.show("已删除分类")
                     } else {
@@ -805,11 +966,20 @@ fun NotesTab(
             title = "重命名分类",
             actions = persistentListOf(
                 MochiDialogAction("取消", MochiDialogActionRole.Cancel),
-                MochiDialogAction("保存", MochiDialogActionRole.Primary, enabled = newName.isNotBlank()) {
+                MochiDialogAction(
+                    "保存",
+                    MochiDialogActionRole.Primary,
+                    enabled = newName.isNotBlank() &&
+                        newName.trim() != "无分类" && newName.trim() != "未分类",
+                ) {
                     val target = newName.trim()
                     if (NoteRepository.renameFolder(context, renamingCategory, target)) {
-                        if (category == renamingCategory) category = target
+                        if (renamingCategory in expandedCategories) {
+                            expandedCategories = expandedCategories - renamingCategory + target
+                            ExpandState.save(context, expandedCategories)
+                        }
                         CategoryColors.rename(context, renamingCategory, target)
+                        CategoryOrder.rename(context, renamingCategory, target)
                         refresh++
                         toast.show("已重命名")
                     } else {
@@ -819,25 +989,6 @@ fun NotesTab(
             ),
         ) {
             MochiDialogTextField(value = newName, onValueChange = { newName = it }, placeholder = "分类名称")
-        }
-    }
-
-    val coloringCategory = pendingColorCategory
-    if (coloringCategory != null) {
-        var color by remember(coloringCategory) { mutableStateOf(CategoryColors.getHex(context, coloringCategory)) }
-        MochiDialog(
-            visible = true,
-            onDismissRequest = { pendingColorCategory = null },
-            title = "分类颜色",
-            actions = persistentListOf(
-                MochiDialogAction("取消", MochiDialogActionRole.Cancel) { pendingColorCategory = null },
-                MochiDialogAction("保存", MochiDialogActionRole.Primary) {
-                    CategoryColors.set(context, coloringCategory, color)
-                    pendingColorCategory = null
-                },
-            ),
-        ) {
-            CategoryColorPalette(selected = color, onSelect = { color = it })
         }
     }
 
@@ -889,16 +1040,20 @@ fun NotesTab(
 
     if (showNewCategory) {
         var name by remember { mutableStateOf("") }
-        var color by remember { mutableStateOf<String?>(null) }
         MochiDialog(
             visible = true,
             onDismissRequest = { showNewCategory = false },
             title = "新建分类",
             actions = persistentListOf(
                 MochiDialogAction("取消", MochiDialogActionRole.Cancel),
-                MochiDialogAction("创建", MochiDialogActionRole.Primary, enabled = name.isNotBlank()) {
+                MochiDialogAction(
+                    "创建",
+                    MochiDialogActionRole.Primary,
+                    enabled = name.isNotBlank() &&
+                        name.trim() != "无分类" && name.trim() != "未分类",
+                ) {
                     if (NoteRepository.createFolder(context, name)) {
-                        if (color != null) CategoryColors.set(context, name.trim(), color)
+                        CategoryOrder.appendNew(context, name.trim())
                         refresh++
                         toast.show("已创建分类「${name.trim()}」")
                     } else {
@@ -908,11 +1063,7 @@ fun NotesTab(
                 },
             ),
         ) {
-            Column {
-                MochiDialogTextField(value = name, onValueChange = { name = it }, placeholder = "分类名称")
-                Spacer(Modifier.height(14.dp))
-                CategoryColorPalette(selected = color, onSelect = { color = it })
-            }
+            MochiDialogTextField(value = name, onValueChange = { name = it }, placeholder = "分类名称")
         }
     }
 
@@ -921,7 +1072,7 @@ fun NotesTab(
             visible = true,
             onDismissRequest = { showInboxIntro = false },
             title = "中转站",
-            message = "还没想好的设定、灵感先放这里，不会混进正式笔记，也不会被 AI 的「全部笔记」读到。\n\n点「笔记」右边的小箭头就能进入。\n\n在里面写或用 AI 展开，完善后点「转笔记」存成正式笔记。",
+            message = "还没想好的设定、灵感先放这里，不会混进正式笔记，也不会被 AI 的「全部笔记」读到。\n\n点「中转站」这一行就能进入。\n\n在里面写或用 AI 展开，完善后点「转笔记」存成正式笔记。",
             actions = persistentListOf(
                 MochiDialogAction("知道了", MochiDialogActionRole.Primary) {
                     context.getSharedPreferences("catnote", Context.MODE_PRIVATE)
@@ -932,57 +1083,5 @@ fun NotesTab(
         )
     }
 
-    }
-}
-
-/** 分类调色板：无颜色放第一项 + 6 个低饱和色；选中的圆点用外圈 + 对勾标出来，可横向滑动。 */
-@Composable
-private fun CategoryColorPalette(selected: String?, onSelect: (String?) -> Unit) {
-    Row(
-        Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // 第一项：无颜色，选它清掉颜色、文件夹回到空心图标
-        val noneSelected = selected == null
-        val onSurface = MochiTheme.colorScheme.onSurface
-        val outlineVariant = MochiTheme.colorScheme.outlineVariant
-        Box(
-            Modifier
-                .size(24.dp)
-                .clip(CircleShape)
-                .border(
-                    width = if (noneSelected) 2.dp else 1.dp,
-                    color = if (noneSelected) onSurface else outlineVariant,
-                    shape = CircleShape,
-                )
-                .clickable { onSelect(null) },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (noneSelected) {
-                MochiLucideIcon("check", size = 14.dp, tint = onSurface)
-            }
-        }
-        CategoryColors.palette.forEach { hex ->
-            val color = Color(android.graphics.Color.parseColor(hex))
-            val isSelected = selected == hex
-            Box(
-                Modifier
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .background(color)
-                    .border(
-                        width = if (isSelected) 2.dp else 0.dp,
-                        color = if (isSelected) onSurface else Color.Transparent,
-                        shape = CircleShape,
-                    )
-                    .clickable { onSelect(hex) },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (isSelected) {
-                    MochiLucideIcon("check", size = 14.dp, tint = Color.White)
-                }
-            }
-        }
     }
 }

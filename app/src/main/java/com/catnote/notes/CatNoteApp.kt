@@ -9,27 +9,35 @@ package com.catnote.notes
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import ui.feice.mochi.basic.MochiTabBarDefaults
 import ui.feice.mochi.basic.MochiTabItem
 import ui.feice.mochi.basic.MochiToastHost
 import ui.feice.mochi.basic.MochiToastState
 import ui.feice.mochi.basic.rememberMochiToastState
+import ui.feice.mochi.effect.glass.LocalMochiBackdrop
+import ui.feice.mochi.effect.glass.rememberMochiSolidBackdrop
 import ui.feice.mochi.effect.overscroll.ProvideMochiOverscroll
 import ui.feice.mochi.icons.MochiIconStyle
 import ui.feice.mochi.icons.MochiLucideIcon
@@ -39,12 +47,14 @@ import ui.feice.mochi.navigation.MochiNavigator
 import ui.feice.mochi.navigation.MochiTabScaffold
 import ui.feice.mochi.navigation.rememberMochiNavigator
 import ui.feice.mochi.navigation.rememberMochiTabScaffoldState
+import ui.feice.mochi.theme.MochiDefaults
 import ui.feice.mochi.theme.MochiGlass
 import ui.feice.mochi.theme.MochiGlassStyle
 import ui.feice.mochi.theme.MochiScrollEdge
 import ui.feice.mochi.theme.MochiTheme
 import ui.feice.mochi.theme.MochiTopBarStyle
 import ui.feice.mochi.theme.mochiGlassMaterials
+import ui.feice.mochi.utils.MochiHapticProfile
 
 /** 编辑器要打开的目标（新建或已有笔记）。 */
 data class EditorTarget(
@@ -120,6 +130,13 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
     val dark = isSystemInDarkTheme()
     // 界面字号（设置 › 外观 小/中/大）：只缩放界面文字，笔记正文走 NoteFontSizes
     val uiFontScale = remember { mutableFloatStateOf(UiFontScale.get(context)) }
+    // 首页布局：设置 › 外观「列表与树状」，立即生效并记住
+    val homeTree = remember { mutableStateOf(HomeViewMode.get(context)) }
+    // 中转站入口位置：设置 › 外观里切换「当前位置 / 右上角」
+    val inboxTopRight = remember { mutableStateOf(Prefs.getInboxEntryTop(context)) }
+    val trashTopRight = remember { mutableStateOf(Prefs.getTrashEntryTop(context)) }
+    // 底部导航栏标签文字：设置 › 外观里三档模式，默认仅选中项显示文字
+    val bottomNavLabelMode = remember { mutableStateOf(BottomNavPrefs.mode(context)) }
     // 厚实玻璃 + 一层同色雾面染色，让模糊更深、更“实”；黑白配色不变。
     // 顶栏滚动边缘用渐变模糊（GradientBlur）：栏底透明，内容滚进栏下时从透明渐变出半透明底色 + 均匀模糊
     val materials = remember(dark) {
@@ -140,6 +157,10 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
     ) {
         val nav = rememberMochiNavigator("root")
         val toast = rememberMochiToastState()
+        // Toast 用 Sheet 玻璃；之前因为顶层没有背景来源而回落成黑色纯色。
+        // 给一个同页面底色的安全来源（不做整页录制），让 Mochi 的玻璃材质真正生效。
+        val toastBg = rememberUpdatedState(MochiDefaults.groupedBackground())
+        val toastBackdrop = rememberMochiSolidBackdrop { toastBg.value }
         val editorTarget = remember { mutableStateOf<EditorTarget?>(null) }
         val notesRefresh = remember { mutableIntStateOf(0) }
         // 回收站统一刷新源：分类页「回收站 N 篇」和回收站页列表共用，删除/恢复/清空后都更新它
@@ -158,7 +179,7 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
             // windowGlass=false：返回动画走纯色底，避免毛玻璃转场把下层页面背景“抠掉”、只剩文字
             MochiNavHost(nav, Modifier.fillMaxSize(), spec = navSpec, windowGlass = false) { route ->
                 when (route) {
-                    "root" -> RootTabs(nav, toast, editorTarget, notesRefresh, trashRefresh, aiDraft, aiScope, aiTabRequest, openChatSessionId, uiFontScale)
+                    "root" -> RootTabs(nav, toast, editorTarget, notesRefresh, trashRefresh, aiDraft, aiScope, aiTabRequest, openChatSessionId, uiFontScale, homeTree, inboxTopRight, trashTopRight, bottomNavLabelMode)
                     "editor" -> EditorScreen(
                         nav, toast, editorTarget.value, notesRefresh, aiScope,
                         onOpenAi = { aiTabRequest.value = true },
@@ -189,6 +210,16 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
                     "about" -> AboutScreen(nav)
                     "providers" -> ProvidersScreen(nav, aiDraft)
                     "webdav-providers" -> WebDavProvidersScreen(nav)
+                    "appearance" -> SettingsScreen(
+                        nav, toast, editorTarget, aiDraft,
+                        uiFontScale, homeTree, bottomNavLabelMode, inboxTopRight, trashTopRight,
+                        page = SettingsPage.Appearance,
+                    )
+                    "cloud-backup" -> SettingsScreen(
+                        nav, toast, editorTarget, aiDraft,
+                        uiFontScale, homeTree, bottomNavLabelMode, inboxTopRight, trashTopRight,
+                        page = SettingsPage.CloudBackup,
+                    )
                 }
             }
             // 系统分享进来的 Markdown/文本：弹分类选择，保存进笔记
@@ -212,7 +243,9 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
                     )
                 }
             }
-            MochiToastHost(toast)
+            CompositionLocalProvider(LocalMochiBackdrop provides toastBackdrop) {
+                MochiToastHost(toast)
+            }
         }
     }
 }
@@ -229,9 +262,14 @@ private fun RootTabs(
     aiTabRequest: MutableState<Boolean>,
     openChatSessionId: MutableState<String?>,
     uiFontScale: MutableFloatState,
+    homeTree: MutableState<Boolean>,
+    inboxTopRight: MutableState<Boolean>,
+    trashTopRight: MutableState<Boolean>,
+    bottomNavLabelMode: MutableState<Int>,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
     val items = remember {
         persistentListOf(
             MochiTabItem(
@@ -327,26 +365,58 @@ private fun RootTabs(
         }
     }
 
+    // 切换文字模式时重建标签栏。Mochi 标签栏的点击命中区不会跟着 height/itemWidth 变化刷新，
+    // 不重建会出现「图标模式点设置被算成别的标签」的问题。
+    key(bottomNavLabelMode.value) {
     MochiTabScaffold(
         items = items,
         state = tabState,
+        onSelect = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+        // 标签文字模式由「设置 › 外观」控制；三档：全部 / 仅选中 / 不显示。
+        // 标签栏自带的轻震太细，这里改用更明显的系统触觉。
+        behavior = when (bottomNavLabelMode.value) {
+            BottomNavPrefs.MODE_ALL -> MochiTabBarDefaults.behavior(hapticProfile = MochiHapticProfile.Off)
+            BottomNavPrefs.MODE_SELECTED -> MochiTabBarDefaults.iconOnlyBehavior(
+                selectedLabelOnly = true,
+                hapticProfile = MochiHapticProfile.Off,
+            )
+            else -> MochiTabBarDefaults.iconOnlyBehavior(hapticProfile = MochiHapticProfile.Off)
+        },
         // 关掉左右滑切标签：不然会抢走工具栏的横向滚动手势，格式按钮划不动
         swipeBetweenTabs = false,
         // 滚动时不把标签栏缩成小圆，始终保持展开
         collapseOnScroll = false,
     ) { index ->
         when (index) {
-            TAB_NOTES -> NotesTab(
-                nav = nav,
-                toast = toast,
-                editorTarget = editorTarget,
-                notesRefresh = notesRefresh,
-                trashRefresh = trashRefresh,
-                aiScope = aiScope,
-                onOpenSettings = { tabState.select(TAB_SETTINGS) },
-                onOpenAi = { tabState.select(TAB_AI) },
-                onNewNote = { tabState.select(TAB_NEW) },
-            )
+            TAB_NOTES -> if (homeTree.value) {
+                NotesTab(
+                    nav = nav,
+                    toast = toast,
+                    editorTarget = editorTarget,
+                    notesRefresh = notesRefresh,
+                    trashRefresh = trashRefresh,
+                    aiScope = aiScope,
+                    onOpenSettings = { tabState.select(TAB_SETTINGS) },
+                    onOpenAi = { tabState.select(TAB_AI) },
+                    onNewNote = { tabState.select(TAB_NEW) },
+                    inboxTopRight = inboxTopRight,
+                    trashTopRight = trashTopRight,
+                )
+            } else {
+                NotesListTab(
+                    nav = nav,
+                    toast = toast,
+                    editorTarget = editorTarget,
+                    notesRefresh = notesRefresh,
+                    trashRefresh = trashRefresh,
+                    aiScope = aiScope,
+                    onOpenSettings = { tabState.select(TAB_SETTINGS) },
+                    onOpenAi = { tabState.select(TAB_AI) },
+                    onNewNote = { tabState.select(TAB_NEW) },
+                    inboxTopRight = inboxTopRight,
+                    trashTopRight = trashTopRight,
+                )
+            }
             TAB_NEW -> NewNoteTab(
                 draft = draft,
                 onDone = {
@@ -363,7 +433,8 @@ private fun RootTabs(
                 onOpenSettings = { tabState.select(TAB_SETTINGS) },
                 openChatSessionId = openChatSessionId,
             )
-            else -> SettingsScreen(nav, toast, editorTarget, aiDraft, uiFontScale)
+            else -> SettingsScreen(nav, toast, editorTarget, aiDraft, uiFontScale, homeTree, bottomNavLabelMode, inboxTopRight, trashTopRight)
         }
+    }
     }
 }

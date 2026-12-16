@@ -406,7 +406,7 @@ fun MindMapView(
                                         ),
                                     )
                                 }
-                                MochiContextMenu(items = menuItems) {
+                                MochiContextMenu(items = menuItems, blurBackdrop = false) {
                                     MindNodeBox(
                                         node = n.node,
                                         isRoot = isRoot,
