@@ -192,18 +192,6 @@ fun NotesListTab(
     // 排序方式：0=按添加时间（新在前）1=名称 A→Z 2=名称 Z→A；入口统一在笔记列表标题右侧
     var sortMode by rememberSaveable { mutableStateOf(0) }
     var sortMenuOpen by remember { mutableStateOf(false) }
-    // 中转站首次引导：第一次打开笔记页弹一次，看完写进 SharedPreferences
-    var showInboxIntro by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) {
-        if (ProjectStore.active(context) != null &&
-            !context.getSharedPreferences("catnote", Context.MODE_PRIVATE)
-                .getBoolean("inboxIntroSeen", false)
-        ) {
-            showInboxIntro = true
-        }
-    }
-
     LaunchedEffect(pendingTarget) {
         val t = pendingTarget ?: return@LaunchedEffect
         editorTarget.value = t
@@ -953,22 +941,6 @@ fun NotesListTab(
                 CategoryColorPaletteList(selected = color, onSelect = { color = it })
             }
         }
-    }
-
-    if (showInboxIntro) {
-        MochiDialog(
-            visible = true,
-            onDismissRequest = { showInboxIntro = false },
-            title = "中转站",
-            message = "还没想好的设定、灵感先放这里，不会混进正式笔记，也不会被 AI 的「全部笔记」读到。\n\n点笔记页左上角的中转站图标就能进入。\n\n在里面写或用 AI 展开，完善后点「转笔记」存成正式笔记。",
-            actions = persistentListOf(
-                MochiDialogAction("知道了", MochiDialogActionRole.Primary) {
-                    context.getSharedPreferences("catnote", Context.MODE_PRIVATE)
-                        .edit().putBoolean("inboxIntroSeen", true).apply()
-                    showInboxIntro = false
-                },
-            ),
-        )
     }
 
     }

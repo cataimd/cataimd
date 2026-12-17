@@ -21,6 +21,8 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.navigation.MochiBackButton
 import ui.feice.mochi.navigation.MochiCompactTitleScaffold
@@ -81,7 +83,14 @@ fun AboutScreen(nav: MochiNavigator) {
                     .clickable { uriHandler.openUri("https://github.com/cataimd/cataimd") }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
             )
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(12.dp))
+            MochiButton(
+                onClick = { nav.push("onboarding") },
+                style = MochiButtonStyle.Tonal,
+            ) {
+                Text("使用引导")
+            }
+            Spacer(Modifier.height(24.dp))
             // 赞赏码图片（放在 drawable-nodpi，原图显示不缩放失真）
             Image(
                 painter = painterResource(R.drawable.donate_qr),

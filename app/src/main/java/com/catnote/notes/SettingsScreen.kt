@@ -542,6 +542,12 @@ fun SettingsScreen(
                         }
                     },
                 )
+                MochiListRow(
+                    title = "使用引导",
+                    leading = { MochiLucideIcon("book-open") },
+                    chevron = true,
+                    onClick = { nav.push("onboarding") },
+                )
             }
 
         }

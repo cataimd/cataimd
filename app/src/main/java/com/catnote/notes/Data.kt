@@ -38,6 +38,11 @@ object Prefs {
     /** 当前项目的笔记文件夹；旧单文件夹版本首次访问会自动迁移成一个默认项目。 */
     fun getTreeUri(ctx: Context): String? = ProjectStore.activeTreeUri(ctx)
 
+    /** 新手引导是否看过。首次升级后所有人显示一次；之后可从“关于”里重新打开。 */
+    fun isOnboardingSeen(ctx: Context): Boolean = sp(ctx).getBoolean("onboarding_seen_v1", false)
+    fun setOnboardingSeen(ctx: Context, v: Boolean) =
+        sp(ctx).edit().putBoolean("onboarding_seen_v1", v).apply()
+
     fun setTreeUri(ctx: Context, uri: String?) {
         if (uri == null) return
         val active = ProjectStore.active(ctx)

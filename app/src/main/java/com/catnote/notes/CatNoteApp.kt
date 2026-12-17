@@ -7,6 +7,7 @@ package com.catnote.notes
 
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -145,6 +146,8 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
     // 项目切换后重建主页和 AI 范围，避免缓存上一个项目的笔记、聊天或分类状态
     val projectRevision = remember { mutableIntStateOf(0) }
     ProjectStore.ensureInitialized(context)
+    // 新手引导：升级后第一次打开显示一次，跳过也会记住；之后可从“设置 › 关于 › 使用引导”重开
+    var showOnboarding by remember { mutableStateOf(!Prefs.isOnboardingSeen(context)) }
     // 底部导航栏标签文字：设置 › 外观里三档模式，默认仅选中项显示文字
     val bottomNavLabelMode = remember { mutableStateOf(BottomNavPrefs.mode(context)) }
     // 厚实玻璃 + 一层同色雾面染色，让模糊更深、更“实”；黑白配色不变。
@@ -186,6 +189,7 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
         // AI 历史页点某条对话后带回主页打开：跨 push 页面共享
         val openChatSessionId = remember { mutableStateOf<String?>(null) }
         ProvideMochiOverscroll {
+            Box(Modifier.fillMaxSize()) {
             // windowGlass=false：返回动画走纯色底，避免毛玻璃转场把下层页面背景“抠掉”、只剩文字
             MochiNavHost(nav, Modifier.fillMaxSize(), spec = navSpec, windowGlass = false) { route ->
                 when (route) {
@@ -232,6 +236,16 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
                             trashViewItem.value = null
                         },
                     )
+                    "onboarding" -> OnboardingScreen(
+                        onFinish = {
+                            Prefs.setOnboardingSeen(context, true)
+                            nav.pop()
+                        },
+                        onSkip = {
+                            Prefs.setOnboardingSeen(context, true)
+                            nav.pop()
+                        },
+                    )
                     "appearance" -> SettingsScreen(
                         nav, toast, editorTarget, aiDraft,
                         uiFontScale, homeTree, bottomNavLabelMode,
@@ -267,6 +281,22 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
             }
             CompositionLocalProvider(LocalMochiBackdrop provides toastBackdrop) {
                 MochiToastHost(toast)
+            }
+            if (showOnboarding) {
+                val noProject = ProjectStore.active(context) == null
+                OnboardingScreen(
+                    finishLabel = if (noProject) "新建项目" else "开始使用",
+                    onFinish = {
+                        Prefs.setOnboardingSeen(context, true)
+                        showOnboarding = false
+                        if (ProjectStore.active(context) == null) nav.push("projects")
+                    },
+                    onSkip = {
+                        Prefs.setOnboardingSeen(context, true)
+                        showOnboarding = false
+                    },
+                )
+            }
             }
         }
     }
