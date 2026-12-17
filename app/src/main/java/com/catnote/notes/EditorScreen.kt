@@ -302,7 +302,7 @@ private fun toggleTaskLine(tf: TextFieldValue, lineIndex: Int): TextFieldValue? 
 
 /** Markdown 的块级样式；正文和列表/标题/引用互斥，代码块单独处理。 */
 private enum class MdBlockStyle {
-    Body, H1, H2, H3, Bullet, Ordered, Todo, Quote, Code,
+    Body, H1, H2, H3, H4, H5, H6, Bullet, Ordered, Todo, Quote, Code,
 }
 
 private val BLOCK_MARKER_RE = Regex("""^(\s*)(#{1,6}\s+|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+\.\s+|>\s?)""")
@@ -319,9 +319,17 @@ private fun stripBlockMarkers(line: String): String {
 private fun detectBlockStyleLine(line: String): MdBlockStyle? {
     val s = line.trimStart()
     if (s.isEmpty()) return null
-    if (Regex("""^#{1}\s""").containsMatchIn(s)) return MdBlockStyle.H1
-    if (Regex("""^#{2}\s""").containsMatchIn(s)) return MdBlockStyle.H2
-    if (Regex("""^#{3,6}\s""").containsMatchIn(s)) return MdBlockStyle.H3
+    val heading = Regex("""^(#{1,6})\s""").find(s)
+    if (heading != null) {
+        return when (heading.groupValues[1].length) {
+            1 -> MdBlockStyle.H1
+            2 -> MdBlockStyle.H2
+            3 -> MdBlockStyle.H3
+            4 -> MdBlockStyle.H4
+            5 -> MdBlockStyle.H5
+            else -> MdBlockStyle.H6
+        }
+    }
     if (Regex("""^[-*+]\s+\[[ xX]\]\s+""").containsMatchIn(s)) return MdBlockStyle.Todo
     if (Regex("""^\d+\.\s+""").containsMatchIn(s)) return MdBlockStyle.Ordered
     if (s.startsWith(">")) return MdBlockStyle.Quote
@@ -364,6 +372,9 @@ private fun applyBlockStyle(tf: TextFieldValue, target: MdBlockStyle): TextField
             MdBlockStyle.H1 -> "# "
             MdBlockStyle.H2 -> "## "
             MdBlockStyle.H3 -> "### "
+            MdBlockStyle.H4 -> "#### "
+            MdBlockStyle.H5 -> "##### "
+            MdBlockStyle.H6 -> "###### "
             MdBlockStyle.Bullet -> "- "
             MdBlockStyle.Ordered -> "1. "
             MdBlockStyle.Todo -> "- [ ] "
@@ -381,6 +392,9 @@ private fun applyBlockStyle(tf: TextFieldValue, target: MdBlockStyle): TextField
         MdBlockStyle.H1 -> "# "
         MdBlockStyle.H2 -> "## "
         MdBlockStyle.H3 -> "### "
+        MdBlockStyle.H4 -> "#### "
+        MdBlockStyle.H5 -> "##### "
+        MdBlockStyle.H6 -> "###### "
         MdBlockStyle.Bullet -> "- "
         MdBlockStyle.Ordered -> "1. "
         MdBlockStyle.Todo -> "- [ ] "
@@ -401,6 +415,9 @@ private fun applyBlockStyle(tf: TextFieldValue, target: MdBlockStyle): TextField
                     MdBlockStyle.H1 -> "# $base"
                     MdBlockStyle.H2 -> "## $base"
                     MdBlockStyle.H3 -> "### $base"
+                    MdBlockStyle.H4 -> "#### $base"
+                    MdBlockStyle.H5 -> "##### $base"
+                    MdBlockStyle.H6 -> "###### $base"
                     MdBlockStyle.Bullet -> "- $base"
                     MdBlockStyle.Ordered -> "${++ordered}. $base"
                     MdBlockStyle.Todo -> "- [ ] $base"
@@ -412,6 +429,26 @@ private fun applyBlockStyle(tf: TextFieldValue, target: MdBlockStyle): TextField
     }
     val t = text.substring(0, range.first) + newRegion + text.substring(range.last)
     return TextFieldValue(t, TextRange(range.first, range.first + newRegion.length))
+}
+
+/** 插入 Markdown 分隔线，保证上下各空一行。 */
+private fun insertHorizontalRule(tf: TextFieldValue): TextFieldValue {
+    val text = tf.text
+    if (text.isEmpty()) return TextFieldValue("---\n", TextRange(4))
+    val range = selectedLineRange(text, tf.selection)
+    val before = text.substring(0, range.last)
+    val after = text.substring(range.last)
+    val lead = when {
+        before.isEmpty() -> ""
+        before.endsWith("\n\n") -> ""
+        before.endsWith("\n") -> "\n"
+        else -> "\n\n"
+    }
+    // 光标要落在分隔线下面的空白行，后续输入才不会接在 --- 后面。
+    val trail = if (after.isEmpty() || after.startsWith("\n")) "\n" else "\n\n"
+    val insert = lead + "---" + trail
+    val t = before + insert + after
+    return TextFieldValue(t, TextRange(before.length + insert.length))
 }
 
 /** 代码块：把选区/当前行包进 ``` 围栏；已在代码块里时不重复包。 */
@@ -599,13 +636,38 @@ internal fun EditorBottomToolbar(
             onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.H3)) },
         ),
         MochiItem(
+            "更多标题",
+            checked = currentBlock == MdBlockStyle.H4 || currentBlock == MdBlockStyle.H5 || currentBlock == MdBlockStyle.H6,
+            icon = { tint -> MochiLucideIcon("heading-4", tint = tint) },
+            submenu = persistentListOf(
+                MochiItem(
+                    "四级标题",
+                    checked = currentBlock == MdBlockStyle.H4,
+                    icon = { tint -> MochiLucideIcon("heading-4", tint = tint) },
+                    onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.H4)) },
+                ),
+                MochiItem(
+                    "五级标题",
+                    checked = currentBlock == MdBlockStyle.H5,
+                    icon = { tint -> MochiLucideIcon("heading-5", tint = tint) },
+                    onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.H5)) },
+                ),
+                MochiItem(
+                    "六级标题",
+                    checked = currentBlock == MdBlockStyle.H6,
+                    icon = { tint -> MochiLucideIcon("heading-6", tint = tint) },
+                    onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.H6)) },
+                ),
+            ),
+        ),
+        MochiItem(
             "正文",
             checked = currentBlock == MdBlockStyle.Body,
             icon = { tint -> MochiLucideIcon("file-text", tint = tint) },
             onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.Body)) },
         ),
         MochiItem(
-            "等宽样式",
+            "代码块",
             checked = currentBlock == MdBlockStyle.Code,
             icon = { tint -> MochiLucideIcon("code-xml", tint = tint) },
             onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.Code)) },
@@ -615,6 +677,11 @@ internal fun EditorBottomToolbar(
             checked = currentBlock == MdBlockStyle.Quote,
             icon = { tint -> MochiLucideIcon("text-quote", tint = tint) },
             onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.Quote)) },
+        ),
+        MochiItem(
+            "分隔线",
+            icon = { tint -> MochiLucideIcon("minus", tint = tint) },
+            onClick = { onChange(insertHorizontalRule(state.value)) },
         ),
     )
 
@@ -654,6 +721,11 @@ internal fun EditorBottomToolbar(
             "删除线",
             icon = { tint -> MochiLucideIcon("strikethrough", tint = tint) },
             onClick = { onChange(wrapInline(state.value, "~~")) },
+        ),
+        MochiItem(
+            "高亮",
+            icon = { tint -> MochiLucideIcon("highlighter", tint = tint) },
+            onClick = { onChange(wrapInline(state.value, "==")) },
         ),
         MochiItem(
             "行内代码",
@@ -943,7 +1015,7 @@ internal fun UndoRedoButton(state: TextFieldUndoRedo) {
             }
         },
     ) {
-        MochiLucideIcon(icon, size = 20.dp, contentDescription = label)
+        MochiLucideIcon(icon, size = 22.dp, contentDescription = label)
     }
 }
 

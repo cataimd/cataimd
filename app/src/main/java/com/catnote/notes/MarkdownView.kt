@@ -271,6 +271,7 @@ private fun appendInline(
     highlight: String?,
     highlightBg: Color,
     highlightColor: Color,
+    markBg: Color,
     bold: Boolean = false,
     italic: Boolean = false,
     strike: Boolean = false,
@@ -354,7 +355,25 @@ private fun appendInline(
                 val end = text.indexOf(tok, i + 2)
                 if (end > i + 2) {
                     flush()
-                    appendInline(out, text.substring(i + 2, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, bold = true, italic = italic, strike = strike)
+                    appendInline(out, text.substring(i + 2, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, markBg, bold = true, italic = italic, strike = strike)
+                    i = end + 2
+                } else {
+                    plain.append(text[i])
+                    i++
+                }
+            }
+            // 高亮 ==文字==
+            text.startsWith("==", i) -> {
+                val end = text.indexOf("==", i + 2)
+                if (end > i + 2) {
+                    flush()
+                    out.withStyle(SpanStyle(background = markBg)) {
+                        appendInline(
+                            out, text.substring(i + 2, end), codeBg, codeColor, linkColor,
+                            highlight, highlightBg, highlightColor, markBg,
+                            bold = bold, italic = italic, strike = strike,
+                        )
+                    }
                     i = end + 2
                 } else {
                     plain.append(text[i])
@@ -366,7 +385,7 @@ private fun appendInline(
                 val end = text.indexOf("~~", i + 2)
                 if (end > i + 2) {
                     flush()
-                    appendInline(out, text.substring(i + 2, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, bold = bold, italic = italic, strike = true)
+                    appendInline(out, text.substring(i + 2, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, markBg, bold = bold, italic = italic, strike = true)
                     i = end + 2
                 } else {
                     plain.append(text[i])
@@ -378,7 +397,7 @@ private fun appendInline(
                 val end = text.indexOf(text[i], i + 1)
                 if (end > i + 1) {
                     flush()
-                    appendInline(out, text.substring(i + 1, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, bold = bold, italic = true, strike = strike)
+                    appendInline(out, text.substring(i + 1, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, markBg, bold = bold, italic = true, strike = strike)
                     i = end + 1
                 } else {
                     plain.append(text[i])
@@ -430,7 +449,8 @@ private fun MdInlineText(
     val codeBg = cs.onSurface.copy(alpha = 0.08f)
     val highlightBg = cs.primary
     val highlightColor = cs.onPrimary
-    val annotated = remember(text, codeBg, color, highlight, highlightBg, highlightColor) {
+    val markBg = cs.primaryContainer
+    val annotated = remember(text, codeBg, color, highlight, highlightBg, highlightColor, markBg) {
         buildAnnotatedString {
             appendInline(
                 out = this,
@@ -441,6 +461,7 @@ private fun MdInlineText(
                 highlight = highlight,
                 highlightBg = highlightBg,
                 highlightColor = highlightColor,
+                markBg = markBg,
                 bold = forceBold,
             )
         }

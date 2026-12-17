@@ -274,6 +274,7 @@ fun InboxEditorScreen(
                         onExpandedChange = { moreOpen = it },
                         items = moreItems,
                         onItemClick = {},
+                        size = MochiButtonDefaults.BarItemSize,
                         barGlass = true,
                         colors = MochiDropdownDefaults.dropdownColors(
                             buttonColor = MochiButtonDefaults.barColors().container,
