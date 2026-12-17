@@ -128,6 +128,7 @@ import ui.feice.mochi.effect.glass.MochiBackdrop
 import ui.feice.mochi.effect.glass.rememberMochiBackdrop
 import ui.feice.mochi.effect.glass.mochiBottomBackdropSource
 import ui.feice.mochi.effect.glass.LocalMochiBackdrop
+import ui.feice.mochi.icons.MochiIconStyle
 import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.navigation.MochiBackButton
 import ui.feice.mochi.navigation.MochiCompactTitleScaffold
@@ -428,7 +429,8 @@ private fun applyBlockStyle(tf: TextFieldValue, target: MdBlockStyle): TextField
         }
     }
     val t = text.substring(0, range.first) + newRegion + text.substring(range.last)
-    return TextFieldValue(t, TextRange(range.first, range.first + newRegion.length))
+    // 应用段落样式后把光标收起到末尾；保留整段选区会让下一次输入直接把标题/列表覆盖掉。
+    return TextFieldValue(t, TextRange(range.first + newRegion.length))
 }
 
 /** 插入 Markdown 分隔线，保证上下各空一行。 */
@@ -451,6 +453,62 @@ private fun insertHorizontalRule(tf: TextFieldValue): TextFieldValue {
     return TextFieldValue(t, TextRange(before.length + insert.length))
 }
 
+private data class HighlightMark(
+    val openStart: Int,
+    val openLength: Int,
+    val token: String,
+)
+
+/** 找选区外面是否正好包着一对高亮标记（默认 `==` 或 `=={yellow}`）。 */
+private fun highlightMarkAtSelection(text: String, start: Int, end: Int): HighlightMark? {
+    if (end + 2 > text.length || !text.startsWith("==", end)) return null
+    if (start >= 2 && text.startsWith("==", start - 2)) {
+        return HighlightMark(start - 2, 2, "")
+    }
+    if (start > 0 && text[start - 1] == '}') {
+        val openStart = text.lastIndexOf("=={", start - 1)
+        if (openStart >= 0) {
+            val brace = text.indexOf('}', openStart + 3)
+            if (brace == start - 1) {
+                val token = text.substring(openStart + 3, brace)
+                if (MarkdownHighlights.isKnown(token)) {
+                    return HighlightMark(openStart, start - openStart, token)
+                }
+            }
+        }
+    }
+    return null
+}
+
+/** 给选区加高亮；如果选区已经在高亮里，就换成新的颜色。 */
+private fun applyHighlight(tf: TextFieldValue, token: String): TextFieldValue {
+    val text = tf.text
+    val start = tf.selection.min.coerceIn(0, text.length)
+    val end = tf.selection.max.coerceIn(start, text.length)
+    val open = if (token.isEmpty()) "==" else "=={$token}"
+    val existing = highlightMarkAtSelection(text, start, end)
+    if (existing != null) {
+        if (existing.token == token) return tf
+        val updated = text.substring(0, existing.openStart) + open + text.substring(start)
+        val delta = open.length - existing.openLength
+        return TextFieldValue(updated, TextRange(start + delta, end + delta))
+    }
+    val selected = text.substring(start, end)
+    val updated = text.substring(0, start) + open + selected + "==" + text.substring(end)
+    val newStart = start + open.length
+    return TextFieldValue(updated, TextRange(newStart, newStart + selected.length))
+}
+
+/** 去掉选区外面正好包着的高亮标记；没有高亮时不动。 */
+private fun clearHighlight(tf: TextFieldValue): TextFieldValue {
+    val text = tf.text
+    val start = tf.selection.min.coerceIn(0, text.length)
+    val end = tf.selection.max.coerceIn(start, text.length)
+    val existing = highlightMarkAtSelection(text, start, end) ?: return tf
+    val updated = text.removeRange(end, end + 2).removeRange(existing.openStart, start)
+    return TextFieldValue(updated, TextRange(existing.openStart, existing.openStart + (end - start)))
+}
+
 /** 代码块：把选区/当前行包进 ``` 围栏；已在代码块里时不重复包。 */
 private fun toggleCodeBlock(tf: TextFieldValue): TextFieldValue {
     if (detectBlockStyle(tf) == MdBlockStyle.Code) return tf
@@ -467,7 +525,8 @@ private fun toggleCodeBlock(tf: TextFieldValue): TextFieldValue {
     val block = "```\n$region\n```"
     val t = before + open + block + close + after
     val contentStart = before.length + open.length + 4
-    return TextFieldValue(t, TextRange(contentStart, contentStart + region.length))
+    // 选中文字改成代码块后不要继续整段选中，光标落在代码内容末尾，防止继续输入覆盖代码。
+    return TextFieldValue(t, TextRange(contentStart + region.length))
 }
 
 private fun setHeading(tf: TextFieldValue, level: Int): TextFieldValue {
@@ -706,6 +765,33 @@ internal fun EditorBottomToolbar(
         ),
     )
 
+    val highlightItems = buildList {
+        MarkdownHighlights.options.forEach { (token, label) ->
+            add(
+                MochiItem(
+                    label,
+                    icon = { tint ->
+                        MochiLucideIcon(
+                            "circle",
+                            size = 14.dp,
+                            style = MochiIconStyle.Filled,
+                            tint = if (token.isEmpty()) tint else MarkdownHighlights.swatch(token, dark),
+                        )
+                    },
+                    onClick = { onChange(applyHighlight(state.value, token)) },
+                ),
+            )
+        }
+        add(
+            MochiItem(
+                "取消高亮",
+                divider = true,
+                icon = { tint -> MochiLucideIcon("remove-formatting", tint = tint) },
+                onClick = { onChange(clearHighlight(state.value)) },
+            ),
+        )
+    }.toPersistentList()
+
     val textItems = persistentListOf(
         MochiItem(
             "粗体",
@@ -725,7 +811,7 @@ internal fun EditorBottomToolbar(
         MochiItem(
             "高亮",
             icon = { tint -> MochiLucideIcon("highlighter", tint = tint) },
-            onClick = { onChange(wrapInline(state.value, "==")) },
+            submenu = highlightItems,
         ),
         MochiItem(
             "行内代码",

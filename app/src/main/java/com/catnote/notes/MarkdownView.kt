@@ -262,6 +262,42 @@ private fun inlineSpan(bold: Boolean, italic: Boolean, strike: Boolean): SpanSty
     textDecoration = if (strike) TextDecoration.LineThrough else null,
 )
 
+/** 高亮颜色：语法是 `==文字==`（默认）或 `=={yellow}文字==`。 */
+internal object MarkdownHighlights {
+    /** 空字符串代表默认（跟随主题的浅底）。 */
+    val options: List<Pair<String, String>> = listOf(
+        "" to "默认",
+        "yellow" to "黄色",
+        "green" to "绿色",
+        "blue" to "蓝色",
+        "pink" to "粉色",
+        "purple" to "紫色",
+    )
+
+    private val known: Set<String> = options.map { it.first }.filter { it.isNotEmpty() }.toSet()
+
+    fun isKnown(token: String): Boolean = token in known
+
+    fun background(token: String, isDark: Boolean): Color = when (token) {
+        "yellow" -> if (isDark) Color(0xFF5C4B16) else Color(0xFFFFF3B0)
+        "green" -> if (isDark) Color(0xFF2F5138) else Color(0xFFC8E6C9)
+        "blue" -> if (isDark) Color(0xFF2F4563) else Color(0xFFBBDEFB)
+        "pink" -> if (isDark) Color(0xFF5A3247) else Color(0xFFF8BBD0)
+        "purple" -> if (isDark) Color(0xFF44325F) else Color(0xFFD1C4E9)
+        else -> if (isDark) Color(0xFF3A3A3A) else Color(0xFFDEDEDE)
+    }
+
+    /** 高亮颜色菜单里的小色点，比浅底背景更饱和一些。 */
+    fun swatch(token: String, isDark: Boolean): Color = when (token) {
+        "yellow" -> if (isDark) Color(0xFFFFE08A) else Color(0xFFD9A400)
+        "green" -> if (isDark) Color(0xFF86D9A1) else Color(0xFF2E9B4F)
+        "blue" -> if (isDark) Color(0xFF94C7FF) else Color(0xFF2F7FE0)
+        "pink" -> if (isDark) Color(0xFFFFA6CB) else Color(0xFFD94A8C)
+        "purple" -> if (isDark) Color(0xFFC2A6FF) else Color(0xFF7A4FD6)
+        else -> if (isDark) Color(0xFFE6E6E6) else Color(0xFF101010)
+    }
+}
+
 private fun appendInline(
     out: AnnotatedString.Builder,
     text: String,
@@ -272,6 +308,7 @@ private fun appendInline(
     highlightBg: Color,
     highlightColor: Color,
     markBg: Color,
+    markColors: Map<String, Color>,
     bold: Boolean = false,
     italic: Boolean = false,
     strike: Boolean = false,
@@ -355,22 +392,36 @@ private fun appendInline(
                 val end = text.indexOf(tok, i + 2)
                 if (end > i + 2) {
                     flush()
-                    appendInline(out, text.substring(i + 2, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, markBg, bold = true, italic = italic, strike = strike)
+                    appendInline(out, text.substring(i + 2, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, markBg, markColors, bold = true, italic = italic, strike = strike)
                     i = end + 2
                 } else {
                     plain.append(text[i])
                     i++
                 }
             }
-            // 高亮 ==文字==
+            // 高亮 ==文字== / =={yellow}文字==
             text.startsWith("==", i) -> {
                 val end = text.indexOf("==", i + 2)
                 if (end > i + 2) {
                     flush()
-                    out.withStyle(SpanStyle(background = markBg)) {
+                    var contentStart = i + 2
+                    var background = markBg
+                    val inner = text.substring(i + 2, end)
+                    if (inner.startsWith("{")) {
+                        val closeBrace = inner.indexOf('}')
+                        if (closeBrace > 1) {
+                            val token = inner.substring(1, closeBrace)
+                            val color = markColors[token]
+                            if (color != null) {
+                                contentStart = i + 2 + closeBrace + 1
+                                background = color
+                            }
+                        }
+                    }
+                    out.withStyle(SpanStyle(background = background)) {
                         appendInline(
-                            out, text.substring(i + 2, end), codeBg, codeColor, linkColor,
-                            highlight, highlightBg, highlightColor, markBg,
+                            out, text.substring(contentStart, end), codeBg, codeColor, linkColor,
+                            highlight, highlightBg, highlightColor, markBg, markColors,
                             bold = bold, italic = italic, strike = strike,
                         )
                     }
@@ -385,7 +436,7 @@ private fun appendInline(
                 val end = text.indexOf("~~", i + 2)
                 if (end > i + 2) {
                     flush()
-                    appendInline(out, text.substring(i + 2, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, markBg, bold = bold, italic = italic, strike = true)
+                    appendInline(out, text.substring(i + 2, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, markBg, markColors, bold = bold, italic = italic, strike = true)
                     i = end + 2
                 } else {
                     plain.append(text[i])
@@ -397,7 +448,7 @@ private fun appendInline(
                 val end = text.indexOf(text[i], i + 1)
                 if (end > i + 1) {
                     flush()
-                    appendInline(out, text.substring(i + 1, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, markBg, bold = bold, italic = true, strike = strike)
+                    appendInline(out, text.substring(i + 1, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, markBg, markColors, bold = bold, italic = true, strike = strike)
                     i = end + 1
                 } else {
                     plain.append(text[i])
@@ -450,7 +501,12 @@ private fun MdInlineText(
     val highlightBg = cs.primary
     val highlightColor = cs.onPrimary
     val markBg = cs.primaryContainer
-    val annotated = remember(text, codeBg, color, highlight, highlightBg, highlightColor, markBg) {
+    val markColors = remember(cs.isDark) {
+        MarkdownHighlights.options.mapNotNull { (token, _) ->
+            if (token.isEmpty()) null else token to MarkdownHighlights.background(token, cs.isDark)
+        }.toMap()
+    }
+    val annotated = remember(text, codeBg, color, highlight, highlightBg, highlightColor, markBg, markColors) {
         buildAnnotatedString {
             appendInline(
                 out = this,
@@ -462,6 +518,7 @@ private fun MdInlineText(
                 highlightBg = highlightBg,
                 highlightColor = highlightColor,
                 markBg = markBg,
+                markColors = markColors,
                 bold = forceBold,
             )
         }
