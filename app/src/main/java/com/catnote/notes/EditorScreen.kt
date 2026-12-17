@@ -1203,7 +1203,7 @@ fun EditorScreen(
                 NoteRepository.saveAttachment(context, target.folder, uri, name)?.let { it to name }
             }
             if (result == null) {
-                toast.show("附件添加失败，请先在设置里选择存储位置")
+                toast.show("附件添加失败，请先新建项目并选择文件夹")
             } else {
                 val (rel, name) = result
                 val snippet = if (isImage) "![图片]($rel)" else "[📎 $name]($rel)"
@@ -1389,7 +1389,7 @@ fun EditorScreen(
         if (uriNow == null) {
             val note = NoteRepository.create(context, target.folder, desiredTitle, content)
             if (note == null) {
-                toast.show("保存失败，请先在设置里选择存储位置")
+                toast.show("保存失败，请先新建项目并选择文件夹")
                 return false
             }
             currentUri = note.uri

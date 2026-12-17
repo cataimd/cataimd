@@ -21,6 +21,8 @@ object CategoryColors {
     private const val PREFS = "catnote"
     private const val KEY = "categoryColors"
 
+    private fun key(ctx: Context): String = ProjectScope.prefKey(ctx, KEY)
+
     fun get(ctx: Context, name: String): Color? {
         if (name.isBlank()) return null
         val hex = load(ctx).optString(name, "")
@@ -69,11 +71,11 @@ object CategoryColors {
 
     private fun save(ctx: Context, all: JSONObject) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY, all.toString()).apply()
+            .edit().putString(key(ctx), all.toString()).apply()
     }
 
     private fun load(ctx: Context): JSONObject = runCatching {
-        val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+        val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(key(ctx), null)
         if (raw.isNullOrBlank()) JSONObject() else JSONObject(raw)
     }.getOrElse { JSONObject() }
 }

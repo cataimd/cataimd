@@ -147,8 +147,14 @@ object WebDav {
     private const val BACKUP_NAME = "catnote-backup.zip"
 
     /** 上传成功返回 null，失败返回可读的错误信息。 */
-    fun put(base: String, user: String, pass: String, bytes: ByteArray): String? {
-        val url = joinUrl(base, BACKUP_NAME)
+    fun put(
+        base: String,
+        user: String,
+        pass: String,
+        bytes: ByteArray,
+        fileName: String = BACKUP_NAME,
+    ): String? {
+        val url = joinUrl(base, fileName)
         return try {
             val conn = open(url, "PUT", user, pass, bytes.size)
             try {
@@ -164,8 +170,13 @@ object WebDav {
     }
 
     /** 下载备份，成功返回字节，失败抛异常（调用方用 Result 接）。 */
-    fun get(base: String, user: String, pass: String): Result<ByteArray> = try {
-        val url = joinUrl(base, BACKUP_NAME)
+    fun get(
+        base: String,
+        user: String,
+        pass: String,
+        fileName: String = BACKUP_NAME,
+    ): Result<ByteArray> = try {
+        val url = joinUrl(base, fileName)
         val conn = open(url, "GET", user, pass, -1)
         try {
             val code = conn.responseCode

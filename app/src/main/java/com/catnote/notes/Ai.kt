@@ -286,7 +286,7 @@ object ChatImages {
     private const val MAX_SIDE = 1280
     private const val QUALITY = 85
 
-    private fun dir(ctx: Context): File = File(ctx.filesDir, "chat_images").apply { mkdirs() }
+    private fun dir(ctx: Context): File = ProjectScope.dir(ctx, "chat_images")
 
     /** 保存一张选中的图片，返回本地路径；失败返回 null。压缩 + 按 EXIF 方向转正。 */
     fun save(ctx: Context, uri: Uri): String? = try {
@@ -357,7 +357,7 @@ object ChatImages {
 object ChatFiles {
     private const val MAX_TEXT = 12_000
 
-    private fun dir(ctx: Context): File = File(ctx.filesDir, "chat_files").apply { mkdirs() }
+    private fun dir(ctx: Context): File = ProjectScope.dir(ctx, "chat_files")
 
     private fun displayName(ctx: Context, uri: Uri): String =
         runCatching {

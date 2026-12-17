@@ -92,6 +92,16 @@ class AiScopeDraft {
         selectedNoteUris = emptySet()
     }
 
+    /** 切换项目时清空引用范围，避免把上一个项目的笔记带进 AI。 */
+    fun reset() {
+        noteUri = null
+        noteTitle = null
+        category = null
+        inboxScope = false
+        inboxIds = emptySet()
+        selectedNoteUris = emptySet()
+    }
+
     /** 顶栏范围标签文字。 */
     fun label(): String = when {
         inboxScope && inboxIds.isNotEmpty() -> "中转站 · ${inboxIds.size} 条"
@@ -132,9 +142,9 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
     val uiFontScale = remember { mutableFloatStateOf(UiFontScale.get(context)) }
     // 首页布局：设置 › 外观「列表与树状」，立即生效并记住
     val homeTree = remember { mutableStateOf(HomeViewMode.get(context)) }
-    // 中转站入口位置：设置 › 外观里切换「当前位置 / 右上角」
-    val inboxTopRight = remember { mutableStateOf(Prefs.getInboxEntryTop(context)) }
-    val trashTopRight = remember { mutableStateOf(Prefs.getTrashEntryTop(context)) }
+    // 项目切换后重建主页和 AI 范围，避免缓存上一个项目的笔记、聊天或分类状态
+    val projectRevision = remember { mutableIntStateOf(0) }
+    ProjectStore.ensureInitialized(context)
     // 底部导航栏标签文字：设置 › 外观里三档模式，默认仅选中项显示文字
     val bottomNavLabelMode = remember { mutableStateOf(BottomNavPrefs.mode(context)) }
     // 厚实玻璃 + 一层同色雾面染色，让模糊更深、更“实”；黑白配色不变。
@@ -179,7 +189,9 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
             // windowGlass=false：返回动画走纯色底，避免毛玻璃转场把下层页面背景“抠掉”、只剩文字
             MochiNavHost(nav, Modifier.fillMaxSize(), spec = navSpec, windowGlass = false) { route ->
                 when (route) {
-                    "root" -> RootTabs(nav, toast, editorTarget, notesRefresh, trashRefresh, aiDraft, aiScope, aiTabRequest, openChatSessionId, uiFontScale, homeTree, inboxTopRight, trashTopRight, bottomNavLabelMode)
+                    "root" -> key(projectRevision.value) {
+                        RootTabs(nav, toast, editorTarget, notesRefresh, trashRefresh, aiDraft, aiScope, aiTabRequest, openChatSessionId, uiFontScale, homeTree, bottomNavLabelMode)
+                    }
                     "editor" -> EditorScreen(
                         nav, toast, editorTarget.value, notesRefresh, aiScope,
                         onOpenAi = { aiTabRequest.value = true },
@@ -210,14 +222,24 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
                     "about" -> AboutScreen(nav)
                     "providers" -> ProvidersScreen(nav, aiDraft)
                     "webdav-providers" -> WebDavProvidersScreen(nav)
+                    "projects" -> ProjectsScreen(
+                        nav, toast,
+                        onProjectsChanged = {
+                            projectRevision.value++
+                            aiScope.reset()
+                            openChatSessionId.value = null
+                            inboxEditId.value = null
+                            trashViewItem.value = null
+                        },
+                    )
                     "appearance" -> SettingsScreen(
                         nav, toast, editorTarget, aiDraft,
-                        uiFontScale, homeTree, bottomNavLabelMode, inboxTopRight, trashTopRight,
+                        uiFontScale, homeTree, bottomNavLabelMode,
                         page = SettingsPage.Appearance,
                     )
                     "cloud-backup" -> SettingsScreen(
                         nav, toast, editorTarget, aiDraft,
-                        uiFontScale, homeTree, bottomNavLabelMode, inboxTopRight, trashTopRight,
+                        uiFontScale, homeTree, bottomNavLabelMode,
                         page = SettingsPage.CloudBackup,
                     )
                 }
@@ -263,8 +285,6 @@ private fun RootTabs(
     openChatSessionId: MutableState<String?>,
     uiFontScale: MutableFloatState,
     homeTree: MutableState<Boolean>,
-    inboxTopRight: MutableState<Boolean>,
-    trashTopRight: MutableState<Boolean>,
     bottomNavLabelMode: MutableState<Int>,
 ) {
     val context = LocalContext.current
@@ -338,7 +358,7 @@ private fun RootTabs(
                     notesRefresh.value++
                     toast.show("已保存「${note.title}」")
                 } else {
-                    toast.show("保存失败，请先在设置里选择存储位置")
+                    toast.show("保存失败，请先新建项目并选择文件夹")
                 }
             }
         } else {
@@ -396,11 +416,8 @@ private fun RootTabs(
                     notesRefresh = notesRefresh,
                     trashRefresh = trashRefresh,
                     aiScope = aiScope,
-                    onOpenSettings = { tabState.select(TAB_SETTINGS) },
                     onOpenAi = { tabState.select(TAB_AI) },
                     onNewNote = { tabState.select(TAB_NEW) },
-                    inboxTopRight = inboxTopRight,
-                    trashTopRight = trashTopRight,
                 )
             } else {
                 NotesListTab(
@@ -410,11 +427,8 @@ private fun RootTabs(
                     notesRefresh = notesRefresh,
                     trashRefresh = trashRefresh,
                     aiScope = aiScope,
-                    onOpenSettings = { tabState.select(TAB_SETTINGS) },
                     onOpenAi = { tabState.select(TAB_AI) },
                     onNewNote = { tabState.select(TAB_NEW) },
-                    inboxTopRight = inboxTopRight,
-                    trashTopRight = trashTopRight,
                 )
             }
             TAB_NEW -> NewNoteTab(
@@ -433,7 +447,7 @@ private fun RootTabs(
                 onOpenSettings = { tabState.select(TAB_SETTINGS) },
                 openChatSessionId = openChatSessionId,
             )
-            else -> SettingsScreen(nav, toast, editorTarget, aiDraft, uiFontScale, homeTree, bottomNavLabelMode, inboxTopRight, trashTopRight)
+            else -> SettingsScreen(nav, toast, editorTarget, aiDraft, uiFontScale, homeTree, bottomNavLabelMode)
         }
     }
     }

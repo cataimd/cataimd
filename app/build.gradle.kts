@@ -21,8 +21,8 @@ android {
         applicationId = "com.catnote.notes"
         minSdk = 26
         targetSdk = 36
-        versionCode = 160
-        versionName = "0.91"
+        versionCode = 161
+        versionName = "0.92"
     }
 
     compileOptions {

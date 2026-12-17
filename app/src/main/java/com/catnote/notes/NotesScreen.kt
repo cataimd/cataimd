@@ -1,7 +1,7 @@
 package com.catnote.notes
 
 /**
- * 笔记主页：搜索、中转站/回收站入口、Obsidian 风格分类树。
+ * 笔记主页：搜索、左侧中转站/回收站、项目管理、Obsidian 风格分类树。
  * 分类可展开、默认收起，展开后缩进显示笔记；没有分类的笔记直接作为顶层条目。
  * 没有「全部笔记」入口；笔记仍支持右滑删除、长按菜单，搜索不到时还能让 AI 总结。
  */
@@ -113,13 +113,15 @@ private object ExpandState {
     private const val PREFS = "catnote"
     private const val KEY = "expandedCategories"
 
+    private fun key(context: Context): String = ProjectScope.prefKey(context, KEY)
+
     fun load(context: Context): Set<String> =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getStringSet(KEY, emptySet())?.toSet() ?: emptySet()
+            .getStringSet(key(context), emptySet())?.toSet() ?: emptySet()
 
     fun save(context: Context, expanded: Set<String>) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putStringSet(KEY, expanded).apply()
+            .edit().putStringSet(key(context), expanded).apply()
     }
 }
 
@@ -141,11 +143,12 @@ private object NoteCache {
             )
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY, arr.toString()).apply()
+            .edit().putString(ProjectScope.prefKey(context, KEY), arr.toString()).apply()
     }
 
     fun load(context: Context): List<Note>? {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(ProjectScope.prefKey(context, KEY), null)
             ?: return null
         return runCatching {
             val arr = JSONArray(raw)
@@ -198,11 +201,8 @@ fun NotesTab(
     notesRefresh: MutableState<Int>,
     trashRefresh: MutableState<Int>,
     aiScope: AiScopeDraft,
-    onOpenSettings: () -> Unit,
     onOpenAi: () -> Unit,
     onNewNote: () -> Unit,
-    inboxTopRight: MutableState<Boolean>,
-    trashTopRight: MutableState<Boolean>,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -233,7 +233,8 @@ fun NotesTab(
     var showInboxIntro by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        if (!context.getSharedPreferences("catnote", Context.MODE_PRIVATE)
+        if (ProjectStore.active(context) != null &&
+            !context.getSharedPreferences("catnote", Context.MODE_PRIVATE)
                 .getBoolean("inboxIntroSeen", false)
         ) {
             showInboxIntro = true
@@ -249,16 +250,6 @@ fun NotesTab(
 
     val hasStorage = Prefs.getTreeUri(context) != null
     val extRefresh = notesRefresh.value
-    // 回收站数字与回收站页共用 trashRefresh，不同步各读一次
-    val trashCount by produceState<Int?>(null, trashRefresh.value) {
-        value = withContext(Dispatchers.IO) { TrashRepository.list(context).size }
-    }
-    // 中转站条数：只作中转站入口的角标，不参与笔记搜索 / AI / 图谱
-    val inboxCount by produceState<Int?>(null, refresh, extRefresh) {
-        value = withContext(Dispatchers.IO) {
-            InboxStore.list(context).count { it.status == INBOX_PENDING }
-        }
-    }
     // 扫描文件树 / 全文搜索都放 IO 线程；冷启动先读缓存快照显示，避免闪空列表
     val cachedNotes = remember { NoteCache.load(context) }
     val categories by produceState<List<String>?>(null, refresh, extRefresh) {
@@ -496,12 +487,12 @@ fun NotesTab(
 
     // 页面纯色 backdrop：分类/笔记长按菜单走液态玻璃
     GlassPage {
+        val activeProject = ProjectStore.active(context)
         MochiLazyCompactTitleScaffold(
             title = "笔记",
-            actions = {
-                val topInbox = inboxTopRight.value
-                val topTrash = trashTopRight.value
-                if (topInbox && topTrash) {
+            subtitle = activeProject?.name ?: "还没有项目",
+            navigationIcon = if (activeProject != null) {
+                {
                     MochiBarGroup {
                         MochiBarGroupItem(onClick = { nav.push("inbox") }) {
                             MochiLucideIcon("inbox", size = 22.dp, contentDescription = "中转站")
@@ -510,17 +501,13 @@ fun NotesTab(
                             MochiLucideIcon("trash", size = 22.dp, contentDescription = "回收站")
                         }
                     }
-                } else {
-                    if (topInbox) {
-                        MochiBarIconButton(onClick = { nav.push("inbox") }) {
-                            MochiLucideIcon("inbox", size = 22.dp, contentDescription = "中转站")
-                        }
-                    }
-                    if (topTrash) {
-                        MochiBarIconButton(onClick = { nav.push("trash") }) {
-                            MochiLucideIcon("trash", size = 22.dp, contentDescription = "回收站")
-                        }
-                    }
+                }
+            } else {
+                null
+            },
+            actions = {
+                MochiBarIconButton(onClick = { nav.push("projects") }) {
+                    MochiLucideIcon("folders", size = 22.dp, contentDescription = "管理项目")
                 }
             },
             searchBar = {
@@ -543,10 +530,10 @@ fun NotesTab(
             when {
                 !hasStorage -> item {
                     MochiEmptyState(
-                        title = "选择存储位置",
-                        message = "笔记会以 Markdown 文件保存在你选择的本地文件夹里。",
-                        icon = { MochiLucideIcon("folder-open", size = 48.dp) },
-                        action = { MochiButton(onClick = onOpenSettings) { Text("选择文件夹") } },
+                        title = "还没有项目",
+                        message = "先创建一个项目，选一个本地文件夹保存 Markdown 笔记。",
+                        icon = { MochiLucideIcon("folders", size = 48.dp) },
+                        action = { MochiButton(onClick = { nav.push("projects") }) { Text("新建项目") } },
                     )
                 }
 
@@ -624,32 +611,8 @@ fun NotesTab(
                     val all = allNotes.orEmpty()
                     val cats = categories.orEmpty()
                     val rootNotes = sortedTreeNotes.filter { it.folder.isBlank() }
-                    val inboxInList = !inboxTopRight.value
-                    val trashInList = !trashTopRight.value
                     item {
                         Column(Modifier.fillMaxWidth()) {
-                            if (inboxInList && trashInList) {
-                                // 两个入口都在当前位置时，仍作为一组普通入口
-                                MochiListSection {
-                                    MochiListRow(
-                                        title = "中转站",
-                                        leading = { MochiLucideIcon("inbox") },
-                                        value = inboxCount?.let { if (it > 0) "$it 条" else null },
-                                        chevron = true,
-                                        onClick = { nav.push("inbox") },
-                                    )
-                                    MochiListRow(
-                                        title = "回收站",
-                                        leading = { MochiLucideIcon("trash") },
-                                        value = trashCount?.let { if (it > 0) "$it 篇" else null },
-                                        chevron = true,
-                                        onClick = { nav.push("trash") },
-                                    )
-                                }
-
-                                Spacer(Modifier.height(20.dp))
-                            }
-
                             // 分类标题：左边小标题，右边排序 + 新建分类
                             Row(
                                 Modifier
@@ -708,34 +671,13 @@ fun NotesTab(
                                 )
                             }
 
-                            if ((inboxInList != trashInList) || cats.isNotEmpty() || rootNotes.isNotEmpty()) {
+                            if (cats.isNotEmpty() || rootNotes.isNotEmpty()) {
                                 // 视觉上没有圆角卡片：透明 MochiListCard + 关分割线；点击/长按/滑动仍由 mochi 的行组件提供
                                 val treeListColors = MochiListDefaults.colors(container = Color.Transparent)
                                 MochiListCard(
                                     colors = treeListColors,
                                     showDividers = false,
                                 ) {
-                                    if (inboxInList != trashInList) {
-                                        if (inboxInList) {
-                                            MochiListRow(
-                                                title = "中转站",
-                                                leading = { MochiLucideIcon("inbox") },
-                                                value = inboxCount?.let { if (it > 0) "$it 条" else null },
-                                                chevron = true,
-                                                modifier = Modifier.height(40.dp),
-                                                onClick = { nav.push("inbox") },
-                                            )
-                                        } else {
-                                            MochiListRow(
-                                                title = "回收站",
-                                                leading = { MochiLucideIcon("trash") },
-                                                value = trashCount?.let { if (it > 0) "$it 篇" else null },
-                                                chevron = true,
-                                                modifier = Modifier.height(40.dp),
-                                                onClick = { nav.push("trash") },
-                                            )
-                                        }
-                                    }
                                     cats.forEach { c ->
                                         key(c) {
                                             val isExpanded = c in expandedCategories
@@ -1072,7 +1014,7 @@ fun NotesTab(
             visible = true,
             onDismissRequest = { showInboxIntro = false },
             title = "中转站",
-            message = "还没想好的设定、灵感先放这里，不会混进正式笔记，也不会被 AI 的「全部笔记」读到。\n\n点「中转站」这一行就能进入。\n\n在里面写或用 AI 展开，完善后点「转笔记」存成正式笔记。",
+            message = "还没想好的设定、灵感先放这里，不会混进正式笔记，也不会被 AI 的「全部笔记」读到。\n\n点笔记页左上角的中转站图标就能进入。\n\n在里面写或用 AI 展开，完善后点「转笔记」存成正式笔记。",
             actions = persistentListOf(
                 MochiDialogAction("知道了", MochiDialogActionRole.Primary) {
                     context.getSharedPreferences("catnote", Context.MODE_PRIVATE)

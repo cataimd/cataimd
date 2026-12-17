@@ -35,19 +35,15 @@ object Prefs {
     private fun sp(ctx: Context): SharedPreferences =
         ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
-    fun getTreeUri(ctx: Context): String? = sp(ctx).getString("tree_uri", null)
-    fun setTreeUri(ctx: Context, uri: String?) =
-        sp(ctx).edit().putString("tree_uri", uri).apply()
+    /** 当前项目的笔记文件夹；旧单文件夹版本首次访问会自动迁移成一个默认项目。 */
+    fun getTreeUri(ctx: Context): String? = ProjectStore.activeTreeUri(ctx)
 
-    /** 中转站入口默认放笔记页右上角；外观里可改回分类列表里的原位。 */
-    fun getInboxEntryTop(ctx: Context): Boolean = sp(ctx).getBoolean("inbox_entry_top", true)
-    fun setInboxEntryTop(ctx: Context, v: Boolean) =
-        sp(ctx).edit().putBoolean("inbox_entry_top", v).apply()
-
-    /** 回收站入口默认也放右上角；外观里可单独改回列表。 */
-    fun getTrashEntryTop(ctx: Context): Boolean = sp(ctx).getBoolean("trash_entry_top", true)
-    fun setTrashEntryTop(ctx: Context, v: Boolean) =
-        sp(ctx).edit().putBoolean("trash_entry_top", v).apply()
+    fun setTreeUri(ctx: Context, uri: String?) {
+        if (uri == null) return
+        val active = ProjectStore.active(ctx)
+        if (active != null) ProjectStore.updateTreeUri(ctx, active.id, uri)
+        else ProjectStore.create(ctx, "默认项目", uri)
+    }
 
     fun getImportTreeUri(ctx: Context): String? = sp(ctx).getString("import_tree_uri", null)
     fun setImportTreeUri(ctx: Context, uri: String?) =
@@ -62,10 +58,11 @@ object Prefs {
     fun getAiProvider(ctx: Context): String? = sp(ctx).getString("ai_provider", null)
     fun setAiProvider(ctx: Context, v: String) = sp(ctx).edit().putString("ai_provider", v).apply()
 
+    private fun pinnedKey(ctx: Context): String = ProjectScope.prefKey(ctx, "pinned_notes")
     fun getPinnedNotes(ctx: Context): Set<String> =
-        sp(ctx).getStringSet("pinned_notes", emptySet()) ?: emptySet()
+        sp(ctx).getStringSet(pinnedKey(ctx), emptySet()) ?: emptySet()
     fun setPinnedNotes(ctx: Context, v: Set<String>) =
-        sp(ctx).edit().putStringSet("pinned_notes", v).apply()
+        sp(ctx).edit().putStringSet(pinnedKey(ctx), v).apply()
     fun togglePinned(ctx: Context, uri: String): Boolean {
         val cur = getPinnedNotes(ctx)
         val next = if (uri in cur) cur - uri else cur + uri
@@ -77,17 +74,20 @@ object Prefs {
     fun setAiModel(ctx: Context, v: String) = sp(ctx).edit().putString("ai_model", v).apply()
 
     /** 最近一次搜索关键词：点进笔记时用它高亮正文里的匹配位置。 */
-    fun getSearchHighlight(ctx: Context): String? = sp(ctx).getString("search_highlight", null)
+    private fun searchHighlightKey(ctx: Context): String = ProjectScope.prefKey(ctx, "search_highlight")
+    fun getSearchHighlight(ctx: Context): String? = sp(ctx).getString(searchHighlightKey(ctx), null)
     fun setSearchHighlight(ctx: Context, v: String?) =
-        sp(ctx).edit().putString("search_highlight", v).apply()
+        sp(ctx).edit().putString(searchHighlightKey(ctx), v).apply()
 
-    fun getAiScopeAll(ctx: Context): Boolean = sp(ctx).getBoolean("ai_scope_all", false)
-    fun setAiScopeAll(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean("ai_scope_all", v).apply()
+    private fun aiScopeAllKey(ctx: Context): String = ProjectScope.prefKey(ctx, "ai_scope_all")
+    private fun aiScopeFoldersKey(ctx: Context): String = ProjectScope.prefKey(ctx, "ai_scope_folders")
+    fun getAiScopeAll(ctx: Context): Boolean = sp(ctx).getBoolean(aiScopeAllKey(ctx), false)
+    fun setAiScopeAll(ctx: Context, v: Boolean) = sp(ctx).edit().putBoolean(aiScopeAllKey(ctx), v).apply()
 
     fun getAiScopeFolders(ctx: Context): Set<String> =
-        sp(ctx).getStringSet("ai_scope_folders", emptySet()) ?: emptySet()
+        sp(ctx).getStringSet(aiScopeFoldersKey(ctx), emptySet()) ?: emptySet()
     fun setAiScopeFolders(ctx: Context, v: Set<String>) =
-        sp(ctx).edit().putStringSet("ai_scope_folders", v).apply()
+        sp(ctx).edit().putStringSet(aiScopeFoldersKey(ctx), v).apply()
 
     /** 只要求填了 Key：预设服务商的地址/模型都能自动补齐；自定义才需要手填地址。 */
     fun isAiConfigured(ctx: Context): Boolean {
@@ -110,8 +110,10 @@ object Prefs {
     fun setWebDavPass(ctx: Context, v: String) = sp(ctx).edit().putString("webdav_pass", v).apply()
 
     // ── 分类自定义顺序 ──
+    private fun categoryOrderKey(ctx: Context): String = ProjectScope.prefKey(ctx, "category_order")
+
     fun getCategoryOrder(ctx: Context): List<String> {
-        val raw = sp(ctx).getString("category_order", null) ?: return emptyList()
+        val raw = sp(ctx).getString(categoryOrderKey(ctx), null) ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             buildList {
@@ -124,7 +126,7 @@ object Prefs {
     }
 
     fun setCategoryOrder(ctx: Context, order: List<String>) {
-        sp(ctx).edit().putString("category_order", JSONArray(order).toString()).apply()
+        sp(ctx).edit().putString(categoryOrderKey(ctx), JSONArray(order).toString()).apply()
     }
 }
 
@@ -499,11 +501,7 @@ data class TrashItem(
 
 /** 应用私有目录里的回收站，正文存成 .md 文件，元信息存 index.json。 */
 object TrashRepository {
-    private fun dir(ctx: Context): File {
-        val d = File(ctx.filesDir, "trash")
-        if (!d.exists()) d.mkdirs()
-        return d
-    }
+    private fun dir(ctx: Context): File = ProjectScope.dir(ctx, "trash")
 
     private fun indexFile(ctx: Context): File = File(dir(ctx), "index.json")
 

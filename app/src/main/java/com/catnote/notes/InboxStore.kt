@@ -34,7 +34,7 @@ data class InboxItem(
 object InboxStore {
     private const val DIR = "inbox"
 
-    private fun dir(ctx: Context): File = File(ctx.filesDir, DIR).apply { mkdirs() }
+    private fun dir(ctx: Context): File = ProjectScope.dir(ctx, DIR)
     private fun file(ctx: Context, id: String): File = File(dir(ctx), "$id.json")
 
     fun newId(): String = System.currentTimeMillis().toString(36) + Random.nextInt(100, 1000)

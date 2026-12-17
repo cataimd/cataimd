@@ -2,7 +2,7 @@ package com.catnote.notes
 
 /**
  * 设置页：主菜单保留外观与界面、云备份两个二级入口，以及存储、AI 服务、关于。
- * 外观与界面的字号、列表/树状、入口位置、底部导航文字在二级页设置；
+ * 外观与界面的字号、列表/树状、底部导航文字在二级页设置；
  * 云备份的 WebDAV 配置和备份恢复也在二级页。
  * 服务商点击进入独立列表页；模型点击弹出悬浮菜单并自动从服务商拉取。
  */
@@ -73,8 +73,6 @@ fun SettingsScreen(
     uiFontScale: MutableFloatState,
     homeTree: MutableState<Boolean>,
     bottomNavLabelMode: MutableState<Int>,
-    inboxTopRight: MutableState<Boolean>,
-    trashTopRight: MutableState<Boolean>,
     page: SettingsPage = SettingsPage.Main,
 ) {
     val context = LocalContext.current
@@ -120,15 +118,20 @@ fun SettingsScreen(
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
+            val used = ProjectStore.folderUsedByOther(context, uri.toString(), ProjectStore.activeId(context))
+            if (used != null) {
+                toast.show("这个文件夹与项目「${used.name}」的文件夹重叠，请选独立文件夹")
+            } else {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
+                }
+                Prefs.setTreeUri(context, uri.toString())
+                storageUri = uri.toString()
+                toast.show("存储位置已更新")
             }
-            Prefs.setTreeUri(context, uri.toString())
-            storageUri = uri.toString()
-            toast.show("存储位置已更新")
         }
     }
 
@@ -177,7 +180,7 @@ fun SettingsScreen(
                         runCatching { tmp.delete() }
                     }
                 }
-                toast.show(if (n > 0) "已恢复 $n 个文件" else "恢复失败（请先选好存储位置）")
+                toast.show(if (n > 0) "已恢复 $n 个文件" else "恢复失败（请先选好项目文件夹）")
             }
         }
     }
@@ -195,10 +198,10 @@ fun SettingsScreen(
         backupBusy = true
         scope.launch {
             val err = withContext(Dispatchers.IO) {
-                val zip = BackupRepository.exportZip(context) ?: return@withContext "备份打包失败（请先选好存储位置）"
+                val zip = BackupRepository.exportZip(context) ?: return@withContext "备份打包失败（请先选好项目文件夹）"
                 val bytes = zip.readBytes()
                 if (bytes.size > 100 * 1024 * 1024) "备份文件超过 100MB，建议改用「导出备份文件」"
-                else WebDav.put(webdavUrl, webdavUser, webdavPass, bytes)
+                else WebDav.put(webdavUrl, webdavUser, webdavPass, bytes, ProjectStore.backupFileName(context))
             }
             backupBusy = false
             if (err == null) toast.show("已备份到云盘") else toast.show("备份失败：$err")
@@ -218,7 +221,7 @@ fun SettingsScreen(
         backupBusy = true
         scope.launch {
             val r = withContext(Dispatchers.IO) {
-                WebDav.get(webdavUrl, webdavUser, webdavPass).mapCatching { bytes ->
+                WebDav.get(webdavUrl, webdavUser, webdavPass, ProjectStore.backupFileName(context)).mapCatching { bytes ->
                     val tmp = File(context.cacheDir, "catnote-restore.zip")
                     try {
                         tmp.writeBytes(bytes)
@@ -230,7 +233,7 @@ fun SettingsScreen(
             }
             backupBusy = false
             r.fold(
-                onSuccess = { n -> toast.show(if (n > 0) "已恢复 $n 个文件" else "恢复失败（请先选好存储位置）") },
+                onSuccess = { n -> toast.show(if (n > 0) "已恢复 $n 个文件" else "恢复失败（请先选好项目文件夹）") },
                 onFailure = { e -> toast.show("恢复失败：${e.message?.take(80) ?: "未知错误"}") },
             )
         }
@@ -319,38 +322,6 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(16.dp))
                     Text(
-                        "中转站入口",
-                        style = MochiTheme.textStyles.body,
-                        color = MochiTheme.colorScheme.onSurface,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    MochiSegmentedControl(
-                        selectedIndex = if (inboxTopRight.value) 1 else 0,
-                        onSelect = { idx ->
-                            val top = idx == 1
-                            inboxTopRight.value = top
-                            Prefs.setInboxEntryTop(context, top)
-                        },
-                        items = persistentListOf("当前位置", "右上角"),
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        "回收站入口",
-                        style = MochiTheme.textStyles.body,
-                        color = MochiTheme.colorScheme.onSurface,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    MochiSegmentedControl(
-                        selectedIndex = if (trashTopRight.value) 1 else 0,
-                        onSelect = { idx ->
-                            val top = idx == 1
-                            trashTopRight.value = top
-                            Prefs.setTrashEntryTop(context, top)
-                        },
-                        items = persistentListOf("当前位置", "右上角"),
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Text(
                         "底部导航栏文字",
                         style = MochiTheme.textStyles.body,
                         color = MochiTheme.colorScheme.onSurface,
@@ -398,7 +369,7 @@ fun SettingsScreen(
                 )
                 MochiListRow(
                     title = "立即备份到云盘",
-                    subtitle = "全部笔记和附件打包上传到 WebDAV",
+                    subtitle = "当前项目的全部笔记和附件打包上传到 WebDAV",
                     leading = { MochiLucideIcon("cloud-upload") },
                     loading = backupBusy,
                     enabled = !backupBusy,
@@ -406,7 +377,7 @@ fun SettingsScreen(
                 )
                 MochiListRow(
                     title = "从云盘恢复",
-                    subtitle = "下载备份并合并到现有笔记（同名会覆盖）",
+                    subtitle = "下载当前项目的备份并合并到现有笔记（同名会覆盖）",
                     leading = { MochiLucideIcon("cloud-download") },
                     enabled = !backupBusy,
                     onClick = { confirmRestore = true },
@@ -415,11 +386,11 @@ fun SettingsScreen(
                     title = "导出备份文件",
                     subtitle = "生成 zip，可手动传到任意网盘或电脑",
                     leading = { MochiLucideIcon("download") },
-                    onClick = { exportZipPicker.launch("catnote-backup.zip") },
+                    onClick = { exportZipPicker.launch(ProjectStore.backupFileName(context)) },
                 )
                 MochiListRow(
                     title = "从备份文件恢复",
-                    subtitle = "选择之前导出的 zip 备份",
+                    subtitle = "选择之前导出的 zip 备份，恢复到当前项目",
                     leading = { MochiLucideIcon("upload") },
                     onClick = { importZipPicker.launch(arrayOf("*/*")) },
                 )
@@ -429,7 +400,7 @@ fun SettingsScreen(
             MochiListSection {
                 MochiListRow(
                     title = "外观与界面",
-                    subtitle = "字号、列表与树状、入口位置、底部导航文字",
+                    subtitle = "字号、列表与树状、底部导航文字",
                     leading = { MochiLucideIcon("palette") },
                     chevron = true,
                     onClick = { nav.push("appearance") },

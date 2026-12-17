@@ -170,7 +170,7 @@ fun InboxEditorScreen(
                 val snippet = if (isImage) "![图片]($rel)" else "[📎 $name]($rel)"
                 bodyState.record(insertSnippet(bodyState.value, snippet))
             } else {
-                toast.show("附件添加失败，请先在设置里选择存储位置")
+                toast.show("附件添加失败，请先新建项目并选择文件夹")
             }
         }
     }
@@ -208,7 +208,7 @@ fun InboxEditorScreen(
                 NoteRepository.create(context, folder, title.ifBlank { "未命名" }, bodyState.value.text)
             }
             if (note == null) {
-                toast.show("保存失败，请先在设置里选择存储位置")
+                toast.show("保存失败，请先新建项目并选择文件夹")
             } else {
                 withContext(Dispatchers.IO) { InboxStore.markConverted(context, item.id, note.uri) }
                 notesRefresh.value++

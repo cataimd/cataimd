@@ -732,7 +732,7 @@ fun AiTab(
                                 val title = text.lineSequence().firstOrNull { it.isNotBlank() }
                                     ?.removePrefix("#")?.trim()?.take(24) ?: "AI 回复"
                                 val note = NoteRepository.create(context, null, title, text)
-                                toast.show(if (note != null) "已存为笔记" else "保存失败，请先在设置里选择存储位置")
+                                toast.show(if (note != null) "已存为笔记" else "保存失败，请先新建项目并选择文件夹")
                                 showNoteSavePicker = false
                             },
                         )
@@ -744,7 +744,7 @@ fun AiTab(
                                     val title = text.lineSequence().firstOrNull { it.isNotBlank() }
                                         ?.removePrefix("#")?.trim()?.take(24) ?: "AI 回复"
                                     val note = NoteRepository.create(context, c, title, text)
-                                    toast.show(if (note != null) "已存为笔记" else "保存失败，请先在设置里选择存储位置")
+                                    toast.show(if (note != null) "已存为笔记" else "保存失败，请先新建项目并选择文件夹")
                                     showNoteSavePicker = false
                                 },
                             )

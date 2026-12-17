@@ -36,7 +36,7 @@ data class ChatSession(
 
 /** AI 对话的本地持久化：每个对话一个 JSON 文件，存在应用私有目录。 */
 object ChatStore {
-    private fun dir(ctx: Context): File = File(ctx.filesDir, "chat").apply { mkdirs() }
+    private fun dir(ctx: Context): File = ProjectScope.dir(ctx, "chat")
     private fun file(ctx: Context, id: String): File = File(dir(ctx), "$id.json")
 
     fun newId(): String = System.currentTimeMillis().toString(36) + (100..999).random()

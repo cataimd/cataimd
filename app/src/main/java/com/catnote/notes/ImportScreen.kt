@@ -67,7 +67,7 @@ fun ImportScreen(
             notesRefresh.value++
             toast.show("已导入 $n 篇笔记")
         } else {
-            toast.show("导入失败，请先在设置里选择存储位置")
+            toast.show("导入失败，请先新建项目并选择文件夹")
         }
     }
 

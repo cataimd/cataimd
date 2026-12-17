@@ -326,7 +326,7 @@ internal fun NewNoteTab(
         ) {
             MochiDialogScrollContent {
                 Text(
-                    text = "还没成型就先放中转站，之后在「笔记」页点顶部「笔记」两个字进去整理成正式笔记。",
+                    text = "还没成型就先放中转站，之后在「笔记」页点左上角的中转站图标进去整理成正式笔记。",
                     style = MochiTheme.textStyles.subhead,
                 )
             }
