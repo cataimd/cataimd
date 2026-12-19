@@ -78,6 +78,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var storageUri by remember { mutableStateOf(Prefs.getTreeUri(context)) }
+    var voiceModeLabel by remember { mutableStateOf(VoicePrefs.mode(context).label) }
     var modelOpen by remember { mutableStateOf(false) }
 
     // 云备份：WebDAV 配置随输随存，不依赖顶部「保存」；备份/恢复是即时动作
@@ -97,6 +98,7 @@ fun SettingsScreen(
             webdavProvider = Prefs.getWebDavProvider(context)
             val savedUrl = Prefs.getWebDavUrl(context)
             webdavUrl = savedUrl.ifBlank { webDavPresetById(webdavProvider).url }
+            voiceModeLabel = VoicePrefs.mode(context).label
         }
     }
 
@@ -507,6 +509,17 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+
+            MochiListSection(header = "语音") {
+                MochiListRow(
+                    title = "语音笔记",
+                    subtitle = "录音、字幕和 AI 整理，支持系统语音、AI 语音和离线 SenseVoice",
+                    value = voiceModeLabel,
+                    leading = { MochiLucideIcon("mic") },
+                    chevron = true,
+                    onClick = { nav.push("voice") },
+                )
             }
 
             MochiListSection(header = "关于") {

@@ -267,7 +267,7 @@ object ProjectScope {
     fun dataDirFor(ctx: Context, projectId: String?, name: String): File = dirFor(ctx, projectId, name)
 
     fun clearProjectData(ctx: Context, projectId: String) {
-        listOf("inbox", "trash", "chat", "chat_images", "chat_files").forEach { name ->
+        listOf("inbox", "trash", "chat", "chat_images", "chat_files", "ai_changes").forEach { name ->
             val d = if (projectId == LEGACY_ID) File(ctx.filesDir, name)
             else File(File(ctx.filesDir, "projects/$projectId"), name)
             runCatching { d.deleteRecursively() }

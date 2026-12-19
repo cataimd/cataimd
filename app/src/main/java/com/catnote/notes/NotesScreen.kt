@@ -259,9 +259,8 @@ fun NotesTab(
         } else withContext(Dispatchers.IO) {
             val q = query.trim()
             val filtered = if (q.isEmpty()) all else all.filter { n ->
-                // 全文搜索：标题和正文内容都匹配
-                n.title.contains(q, ignoreCase = true) ||
-                    runCatching { NoteRepository.read(context, n.uri).contains(q, ignoreCase = true) }.getOrDefault(false)
+                // 全文搜索：标题、正文和语音字幕都参与匹配
+                NoteSearch.matches(context, n, q)
             }
             sortNotes(filtered, pinned, sortMode)
         }
@@ -283,10 +282,10 @@ fun NotesTab(
 
     // 笔记行：搜索结果和分类树共用；滑动删除 / 长按菜单 / 置顶保持不变
     val NoteItem: @Composable (Note, Dp, Boolean) -> Unit = { n, indent, inTree ->
-        val preview by produceState<String?>(null, n.uri, refresh) {
+        val preview by produceState<String?>(null, n.uri, refresh, query) {
             value = withContext(Dispatchers.IO) {
-                NoteRepository.readPreview(context, n.uri)
-                    .takeIf { it.isNotBlank() && !it.equals(n.title, ignoreCase = true) }
+                NoteSearch.preview(context, n.uri, query)
+                    ?.takeIf { it.isNotBlank() && !it.equals(n.title, ignoreCase = true) }
             }
         }
         val isPinned = n.uri in pinned
@@ -444,7 +443,7 @@ fun NotesTab(
             val all = withContext(Dispatchers.IO) { NoteRepository.listNotes(context) }
             val ctx = withContext(Dispatchers.IO) {
                 AiClient.buildContext(
-                    all.map { AiNote(it.title, it.folder, NoteRepository.read(context, it.uri)) },
+                    all.map { AiNote(it.title, it.folder, NoteSearch.text(context, it.uri)) },
                 )
             }
             val system = "你是 CatNote 的本地笔记助手。用户用关键词搜索笔记，请基于提供的全部笔记内容找到相关信息并做总结。只输出一个 JSON 对象，不要输出解释、Markdown 代码块或多余文字，格式为：{\"summary\":\"用简体中文写的总结，300字内\",\"notes\":[\"相关笔记标题1\",\"相关笔记标题2\"]}。没有相关笔记时 notes 用空数组 []。"

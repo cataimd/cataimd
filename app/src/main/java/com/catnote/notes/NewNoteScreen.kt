@@ -92,6 +92,8 @@ internal fun NewNoteTab(
     draft: NewNoteDraft,
     onDone: () -> Unit,
     onSaveInbox: (String, String, String?) -> Unit,
+    openVoiceRequest: Int = 0,
+    onOpenVoiceHandled: () -> Unit = {},
 ) {
     val context = LocalContext.current
     // 点「完成」时有内容就先问去向：存为笔记，还是先丢进中转站
@@ -227,6 +229,12 @@ internal fun NewNoteTab(
                     mindMapDraft = "# 主题\n- 分支一\n- 分支二"
                     mindMapComposer = true
                 },
+                voiceFolder = draft.category,
+                onVoiceMarkdown = { markdown ->
+                    draft.bodyState.record(insertSnippet(draft.bodyState.value, markdown))
+                },
+                openVoiceRequest = openVoiceRequest,
+                onOpenVoiceHandled = onOpenVoiceHandled,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
                 },

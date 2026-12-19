@@ -39,9 +39,9 @@ object Prefs {
     fun getTreeUri(ctx: Context): String? = ProjectStore.activeTreeUri(ctx)
 
     /** 新手引导是否看过。首次升级后所有人显示一次；之后可从“关于”里重新打开。 */
-    fun isOnboardingSeen(ctx: Context): Boolean = sp(ctx).getBoolean("onboarding_seen_v1", false)
+    fun isOnboardingSeen(ctx: Context): Boolean = sp(ctx).getBoolean("onboarding_seen_v2", false)
     fun setOnboardingSeen(ctx: Context, v: Boolean) =
-        sp(ctx).edit().putBoolean("onboarding_seen_v1", v).apply()
+        sp(ctx).edit().putBoolean("onboarding_seen_v2", v).apply()
 
     fun setTreeUri(ctx: Context, uri: String?) {
         if (uri == null) return
@@ -83,6 +83,11 @@ object Prefs {
     fun getSearchHighlight(ctx: Context): String? = sp(ctx).getString(searchHighlightKey(ctx), null)
     fun setSearchHighlight(ctx: Context, v: String?) =
         sp(ctx).edit().putString(searchHighlightKey(ctx), v).apply()
+
+    /** AI 自动联网：默认开启；关闭后连“帮我搜一下”也不会联网。 */
+    fun isWebSearchEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("ai_web_search_enabled", true)
+    fun setWebSearchEnabled(ctx: Context, v: Boolean) =
+        sp(ctx).edit().putBoolean("ai_web_search_enabled", v).apply()
 
     private fun aiScopeAllKey(ctx: Context): String = ProjectScope.prefKey(ctx, "ai_scope_all")
     private fun aiScopeFoldersKey(ctx: Context): String = ProjectScope.prefKey(ctx, "ai_scope_folders")
@@ -325,6 +330,19 @@ object NoteRepository {
         false
     }
 
+    /** 在授权目录树里按 attachments 相对路径删除文件（音频、字幕 sidecar 用）。 */
+    fun deleteRelative(ctx: Context, relPath: String): Boolean {
+        val root = rootFolder(ctx) ?: return false
+        val parts = relPath.split('/').filter { it.isNotBlank() }
+        if (parts.isEmpty()) return false
+        var dir = root
+        for (i in 0 until parts.size - 1) {
+            dir = dir.listFiles().firstOrNull { it.isDirectory && it.name == parts[i] } ?: return false
+        }
+        val file = dir.listFiles().firstOrNull { !it.isDirectory && it.name == parts.last() } ?: return false
+        return runCatching { file.delete() }.getOrDefault(false)
+    }
+
     /** 删除前先存进回收站，失败则不动原文件，避免删了找不回。 */
     fun deleteToTrash(ctx: Context, uri: String, title: String, folder: String?): Boolean {
         if (!TrashRepository.add(ctx, title, folder.orEmpty(), read(ctx, uri))) return false
@@ -445,6 +463,57 @@ object NoteRepository {
         }
         val prefix = if (folder.isNullOrBlank()) "" else "$folder/"
         return "${prefix}attachments/$finalName"
+    }
+
+    /**
+     * 语音笔记专用：把 WAV 和同名字幕 sidecar 一起写进 attachments。
+     * 返回（音频相对路径, 字幕相对路径）；任何一步失败都会把已创建的文件删掉。
+     */
+    fun saveVoiceAttachment(
+        ctx: Context,
+        folder: String?,
+        baseName: String,
+        wavBytes: ByteArray,
+        metaJson: String,
+    ): Pair<String, String>? {
+        val root = rootFolder(ctx) ?: return null
+        val dir = if (folder.isNullOrBlank()) root else findOrCreateFolder(root, folder) ?: return null
+        val attDir = findOrCreateFolder(dir, "attachments") ?: return null
+        val base = baseName.ifBlank { "voice" }
+        val existing = attDir.listFiles().mapNotNull { it.name }.toSet()
+        var finalBase = base
+        var i = 1
+        while ("$finalBase.wav" in existing || "$finalBase.voice.json" in existing) {
+            i++
+            finalBase = "$base-$i"
+        }
+        val audio = attDir.createFile("audio/wav", "$finalBase.wav") ?: return null
+        val audioOk = try {
+            ctx.contentResolver.openOutputStream(audio.uri, "w")?.use { it.write(wavBytes) } != null
+        } catch (e: Exception) {
+            false
+        }
+        if (!audioOk) {
+            runCatching { audio.delete() }
+            return null
+        }
+        val sidecar = attDir.createFile("application/json", "$finalBase.voice.json")
+        if (sidecar == null) {
+            runCatching { audio.delete() }
+            return null
+        }
+        val sidecarOk = try {
+            ctx.contentResolver.openOutputStream(sidecar.uri, "w")?.use { it.write(metaJson.toByteArray(Charsets.UTF_8)) } != null
+        } catch (e: Exception) {
+            false
+        }
+        if (!sidecarOk) {
+            runCatching { audio.delete() }
+            runCatching { sidecar.delete() }
+            return null
+        }
+        val prefix = if (folder.isNullOrBlank()) "" else "$folder/"
+        return "${prefix}attachments/$finalBase.wav" to "${prefix}attachments/$finalBase.voice.json"
     }
 
     /** 按相对路径在笔记目录里找文件的 uri（渲染附件 / 打开附件用）。 */

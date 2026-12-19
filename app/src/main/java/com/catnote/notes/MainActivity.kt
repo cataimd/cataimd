@@ -8,8 +8,11 @@ package com.catnote.notes
 
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.ComposeFoundationFlags
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.activity.compose.setContent
 import ui.feice.mochi.utils.mochiEnableEdgeToEdge
 import java.io.PrintWriter
@@ -20,10 +23,20 @@ class MainActivity : ComponentActivity() {
     /** 系统分享进来的文件，交给 Compose 弹「存到分类」。 */
     private var sharedDoc: SharedDoc? = null
 
+    @OptIn(ExperimentalFoundationApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 启动页的圆弧加载动画结束后直接移除启动画面，跳过系统/OEM 的退场
+        // 图标动画，避免进入主界面前再闪一下旧的方形应用图标。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            splashScreen.setOnExitAnimationListener { provider -> provider.remove() }
+        }
+        // Compose 1.10 默认走新的系统上下文菜单通路，会绕过正文自定义的 LocalTextToolbar；
+        // 关闭后正文长按由 Mochi 横向菜单接管，其余输入框仍回落到系统自带菜单。
+        ComposeFoundationFlags.isNewContextMenuEnabled = false
         mochiEnableEdgeToEdge()
         super.onCreate(savedInstanceState)
         installCrashLogger()
+        consumeWidgetIntent(intent)
         sharedDoc = parseSharedDoc(this, intent)
         if (intent?.action == Intent.ACTION_SEND && sharedDoc == null) {
             android.widget.Toast.makeText(this, "没有读取到这个文件的内容", android.widget.Toast.LENGTH_LONG).show()
@@ -38,6 +51,7 @@ class MainActivity : ComponentActivity() {
     // launchMode=singleTask：App 已在后台时再被分享，走这里
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (consumeWidgetIntent(intent)) return
         val doc = parseSharedDoc(this, intent)
         if (doc == null) {
             if (intent.action == Intent.ACTION_SEND) {
@@ -48,6 +62,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             CatNoteApp(doc) { sharedDoc = null }
         }
+    }
+
+    private fun consumeWidgetIntent(intent: Intent?): Boolean {
+        val action = intent?.getStringExtra(EXTRA_WIDGET_ACTION) ?: return false
+        WidgetRequestState.submit(action)
+        return true
     }
 
     private fun installCrashLogger() {

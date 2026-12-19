@@ -210,9 +210,20 @@ internal fun ProofSheet(
                     val uri = issue.otherUri
                     if (uri != null && issue.otherQuote.isNotBlank()) {
                         ok = withContext(Dispatchers.IO) {
-                            val content = NoteRepository.read(context, uri)
-                            if (content.contains(issue.otherQuote)) {
-                                NoteRepository.write(context, uri, content.replace(issue.otherQuote, ""))
+                            val before = NoteRepository.read(context, uri)
+                            if (before.contains(issue.otherQuote)) {
+                                val changed = NoteRepository.write(context, uri, before.replace(issue.otherQuote, ""))
+                                if (changed) {
+                                    AiChangeStore.recordNoteEdit(
+                                        context,
+                                        "设定校对",
+                                        uri,
+                                        issue.otherTitle.ifBlank { "另一篇笔记" },
+                                        allOthers.firstOrNull { it.uri == uri }?.folder.orEmpty(),
+                                        before,
+                                    )
+                                }
+                                changed
                             } else {
                                 false
                             }
@@ -222,7 +233,7 @@ internal fun ProofSheet(
                 if (ok) {
                     removeIssue(issue)
                     onNoteChanged()
-                    toast.show("已删除")
+                    toast.show("已删除", subtitle = "可在 AI 改动记录里撤销")
                 } else {
                     toast.show("没能在原文里定位到这一处，请手动删除")
                 }
@@ -252,9 +263,20 @@ internal fun ProofSheet(
                 val replacement = if (mode == 0) issue.localQuote else issue.suggestion
                 if (uri != null && replacement.isNotBlank() && issue.otherQuote.isNotBlank()) {
                     val ok = withContext(Dispatchers.IO) {
-                        val content = NoteRepository.read(context, uri)
-                        if (content.contains(issue.otherQuote)) {
-                            NoteRepository.write(context, uri, content.replace(issue.otherQuote, replacement))
+                        val before = NoteRepository.read(context, uri)
+                        if (before.contains(issue.otherQuote)) {
+                            val changed = NoteRepository.write(context, uri, before.replace(issue.otherQuote, replacement))
+                            if (changed) {
+                                AiChangeStore.recordNoteEdit(
+                                    context,
+                                    "设定校对",
+                                    uri,
+                                    issue.otherTitle.ifBlank { "另一篇笔记" },
+                                    allOthers.firstOrNull { it.uri == uri }?.folder.orEmpty(),
+                                    before,
+                                )
+                            }
+                            changed
                         } else {
                             false
                         }
@@ -266,7 +288,7 @@ internal fun ProofSheet(
             if (anyChanged) {
                 removeIssue(issue)
                 onNoteChanged()
-                toast.show("已修改")
+                toast.show("已修改", subtitle = "可在 AI 改动记录里撤销")
             } else {
                 toast.show("没能在原文里定位到这一处，请手动修改")
             }

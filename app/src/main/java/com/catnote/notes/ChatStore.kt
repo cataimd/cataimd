@@ -18,12 +18,25 @@ data class ChatAttachment(
     val name: String,
 )
 
+/** AI 回答的来源：note = 笔记、web = 联网搜索、file = 上传文件/图片、inbox = 中转站。 */
+data class ChatSource(
+    val kind: String,
+    val title: String,
+    val uri: String = "",
+    val url: String = "",
+    val detail: String = "",
+    val used: Boolean = false,
+)
+
 /** 一条聊天消息。role: "user" / "assistant"。attachments 是随消息发送的图片 / 文件。 */
 data class ChatMessage(
     val role: String,
     val text: String,
     val ts: Long = System.currentTimeMillis(),
     val attachments: List<ChatAttachment> = emptyList(),
+    val sources: List<ChatSource> = emptyList(),
+    val scopeLabel: String = "",
+    val webQuery: String? = null,
 )
 
 /** 一段对话：id 即文件名，title 取首条用户提问。 */
@@ -97,12 +110,31 @@ object ChatStore {
                     }
                 }
             }
+            val sources = mutableListOf<ChatSource>()
+            m.optJSONArray("sources")?.let { sarr ->
+                for (k in 0 until sarr.length()) {
+                    val so = sarr.optJSONObject(k) ?: continue
+                    sources.add(
+                        ChatSource(
+                            kind = so.optString("kind"),
+                            title = so.optString("title"),
+                            uri = so.optString("uri"),
+                            url = so.optString("url"),
+                            detail = so.optString("detail"),
+                            used = so.optBoolean("used"),
+                        ),
+                    )
+                }
+            }
             messages.add(
                 ChatMessage(
                     role = m.optString("role"),
                     text = m.optString("text"),
                     ts = m.optLong("ts"),
                     attachments = attachments,
+                    sources = sources,
+                    scopeLabel = m.optString("scopeLabel"),
+                    webQuery = if (m.has("webQuery")) m.optString("webQuery").takeIf { it.isNotBlank() } else null,
                 ),
             )
         }
@@ -136,6 +168,26 @@ object ChatStore {
                     },
                 )
             }
+            if (m.sources.isNotEmpty()) {
+                o.put(
+                    "sources",
+                    JSONArray().apply {
+                        m.sources.forEach { source ->
+                            put(
+                                JSONObject()
+                                    .put("kind", source.kind)
+                                    .put("title", source.title)
+                                    .put("uri", source.uri)
+                                    .put("url", source.url)
+                                    .put("detail", source.detail)
+                                    .put("used", source.used),
+                            )
+                        }
+                    },
+                )
+            }
+            if (m.scopeLabel.isNotBlank()) o.put("scopeLabel", m.scopeLabel)
+            if (m.webQuery != null) o.put("webQuery", m.webQuery)
             arr.put(o)
         }
         return JSONObject()

@@ -238,6 +238,7 @@ fun TrashReaderScreen(
             MarkdownReaderItems(
                 blocks = blocks,
                 highlight = null,
+                selectable = true,
                 topTitle = {
                     Text(
                         item.title,

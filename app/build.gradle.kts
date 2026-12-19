@@ -21,8 +21,8 @@ android {
         applicationId = "com.catnote.notes"
         minSdk = 26
         targetSdk = 36
-        versionCode = 165
-        versionName = "0.96"
+        versionCode = 167
+        versionName = "0.98"
     }
 
     compileOptions {
@@ -78,4 +78,6 @@ dependencies {
     implementation(libs.androidx.documentfile)
     implementation(libs.mochi.compose)
     implementation(libs.mochi.icons)
+    // 离线 SenseVoice 的 Android 运行时（含 JNI + ONNX Runtime）
+    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.8")
 }

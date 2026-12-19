@@ -10,7 +10,6 @@ package com.catnote.notes
 import android.content.Intent
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,15 +27,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -53,6 +54,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import ui.feice.mochi.basic.MochiCheckbox
+import ui.feice.mochi.basic.MochiContextMenu
+import ui.feice.mochi.basic.MochiItem
+import ui.feice.mochi.basic.MochiCheckboxDefaults
+import ui.feice.mochi.basic.Text
 import ui.feice.mochi.icons.MochiLucideIcon
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.MochiTheme
@@ -256,10 +262,22 @@ internal fun parseBlocksLocated(md: String): List<LocatedBlock> {
 
 /* ---------- 行内样式 ---------- */
 
-private fun inlineSpan(bold: Boolean, italic: Boolean, strike: Boolean): SpanStyle = SpanStyle(
+private fun inlineSpan(
+    bold: Boolean,
+    italic: Boolean,
+    strike: Boolean,
+    underline: Boolean = false,
+): SpanStyle = SpanStyle(
     fontWeight = if (bold) FontWeight.Bold else null,
     fontStyle = if (italic) FontStyle.Italic else null,
-    textDecoration = if (strike) TextDecoration.LineThrough else null,
+    textDecoration = when {
+        strike && underline -> TextDecoration.combine(
+            listOf(TextDecoration.LineThrough, TextDecoration.Underline),
+        )
+        strike -> TextDecoration.LineThrough
+        underline -> TextDecoration.Underline
+        else -> null
+    },
 )
 
 /** 高亮颜色：语法是 `==文字==`（默认）或 `=={yellow}文字==`。 */
@@ -312,13 +330,14 @@ private fun appendInline(
     bold: Boolean = false,
     italic: Boolean = false,
     strike: Boolean = false,
+    underline: Boolean = false,
 ) {
     val plain = StringBuilder()
 
     fun flush() {
         if (plain.isNotEmpty()) {
             val s = plain.toString()
-            val base = inlineSpan(bold, italic, strike)
+            val base = inlineSpan(bold, italic, strike, underline)
             val hl = highlight?.trim()
             if (hl.isNullOrEmpty()) {
                 out.withStyle(base) { append(s) }
@@ -336,12 +355,9 @@ private fun appendInline(
                         out.withStyle(base) { append(s.substring(idx, found)) }
                     }
                     out.withStyle(
-                        SpanStyle(
+                        base.copy(
                             background = highlightBg,
                             color = highlightColor,
-                            fontWeight = if (bold) FontWeight.Bold else null,
-                            fontStyle = if (italic) FontStyle.Italic else null,
-                            textDecoration = if (strike) TextDecoration.LineThrough else null,
                         ),
                     ) { append(s.substring(found, found + hlLower.length)) }
                     idx = found + hlLower.length
@@ -392,7 +408,7 @@ private fun appendInline(
                 val end = text.indexOf(tok, i + 2)
                 if (end > i + 2) {
                     flush()
-                    appendInline(out, text.substring(i + 2, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, markBg, markColors, bold = true, italic = italic, strike = strike)
+                    appendInline(out, text.substring(i + 2, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, markBg, markColors, bold = true, italic = italic, strike = strike, underline = underline)
                     i = end + 2
                 } else {
                     plain.append(text[i])
@@ -422,7 +438,7 @@ private fun appendInline(
                         appendInline(
                             out, text.substring(contentStart, end), codeBg, codeColor, linkColor,
                             highlight, highlightBg, highlightColor, markBg, markColors,
-                            bold = bold, italic = italic, strike = strike,
+                            bold = bold, italic = italic, strike = strike, underline = underline,
                         )
                     }
                     i = end + 2
@@ -436,7 +452,19 @@ private fun appendInline(
                 val end = text.indexOf("~~", i + 2)
                 if (end > i + 2) {
                     flush()
-                    appendInline(out, text.substring(i + 2, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, markBg, markColors, bold = bold, italic = italic, strike = true)
+                    appendInline(out, text.substring(i + 2, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, markBg, markColors, bold = bold, italic = italic, strike = true, underline = underline)
+                    i = end + 2
+                } else {
+                    plain.append(text[i])
+                    i++
+                }
+            }
+            // 下划线 ++文字++
+            text.startsWith("++", i) -> {
+                val end = text.indexOf("++", i + 2)
+                if (end > i + 2) {
+                    flush()
+                    appendInline(out, text.substring(i + 2, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, markBg, markColors, bold = bold, italic = italic, strike = strike, underline = true)
                     i = end + 2
                 } else {
                     plain.append(text[i])
@@ -448,7 +476,7 @@ private fun appendInline(
                 val end = text.indexOf(text[i], i + 1)
                 if (end > i + 1) {
                     flush()
-                    appendInline(out, text.substring(i + 1, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, markBg, markColors, bold = bold, italic = true, strike = strike)
+                    appendInline(out, text.substring(i + 1, end), codeBg, codeColor, linkColor, highlight, highlightBg, highlightColor, markBg, markColors, bold = bold, italic = true, strike = strike, underline = underline)
                     i = end + 1
                 } else {
                     plain.append(text[i])
@@ -495,6 +523,7 @@ private fun MdInlineText(
     modifier: Modifier = Modifier,
     forceBold: Boolean = false,
     highlight: String? = null,
+    selectable: Boolean = false,
 ) {
     val cs = MochiTheme.colorScheme
     val codeBg = cs.onSurface.copy(alpha = 0.08f)
@@ -523,18 +552,46 @@ private fun MdInlineText(
             )
         }
     }
-    BasicText(
-        text = annotated,
-        modifier = modifier,
-        style = style.copy(color = color),
-    )
+    if (selectable) {
+        SelectionContainer(modifier = modifier) {
+            BasicText(
+                text = annotated,
+                style = style.copy(color = color),
+            )
+        }
+    } else {
+        BasicText(
+            text = annotated,
+            modifier = modifier,
+            style = style.copy(color = color),
+        )
+    }
 }
 
 @Composable
-fun MarkdownView(markdown: String, modifier: Modifier = Modifier, highlight: String? = null, fontSize: Float = NoteFontSizes.DEFAULT_SP.toFloat()) {
+fun MarkdownView(
+    markdown: String,
+    modifier: Modifier = Modifier,
+    highlight: String? = null,
+    fontSize: Float = NoteFontSizes.DEFAULT_SP.toFloat(),
+    onVoiceAction: ((VoiceNoteAction, String) -> Unit)? = null,
+    onTaskToggle: ((Int) -> Unit)? = null,
+    onTaskMenu: ((Int) -> List<MochiItem>)? = null,
+    selectable: Boolean = false,
+) {
     val blocks = remember(markdown) { parseBlocks(markdown) }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        blocks.forEach { block -> MdBlockContent(block, highlight, fontSize = fontSize) }
+        blocks.forEach { block ->
+            MdBlockContent(
+                block = block,
+                highlight = highlight,
+                fontSize = fontSize,
+                onTaskToggle = onTaskToggle,
+                onTaskMenu = onTaskMenu,
+                onVoiceAction = onVoiceAction,
+                selectable = selectable,
+            )
+        }
     }
 }
 
@@ -547,11 +604,21 @@ internal fun MdBlockContent(
     onTableEdit: ((tableSource: String) -> Unit)? = null,
     fontSize: Float = NoteFontSizes.DEFAULT_SP.toFloat(),
     onTaskToggle: ((line: Int) -> Unit)? = null,
+    onTaskMenu: ((line: Int) -> List<MochiItem>)? = null,
+    onVoiceAction: ((VoiceNoteAction, String) -> Unit)? = null,
+    selectable: Boolean = false,
 ) {
     val cs = MochiTheme.colorScheme
     val ts = MochiTheme.textStyles
     val codeBg = cs.onSurface.copy(alpha = 0.07f)
     val dividerColor = cs.onSurfaceVariant.copy(alpha = 0.3f)
+    // 待办用 Mochi 勾选圈的动画/触感/无障碍语义，但把对勾设成透明：
+    // 未完成是空心圈，完成后就是一颗实心点；深浅色都跟主题前景对比。
+    val taskColors = MochiCheckboxDefaults.colors(
+        checked = cs.primary,
+        checkmark = Color.Transparent,
+        ring = cs.onSurfaceVariant,
+    )
 
             when (block) {
                 is MdBlock.Heading -> MdInlineText(
@@ -568,19 +635,30 @@ internal fun MdBlockContent(
                     forceBold = block.level >= 3,
                     highlight = highlight,
                     modifier = Modifier.padding(top = if (block.level <= 2) 10.dp else 6.dp),
+                    selectable = selectable,
                 )
 
                 is MdBlock.Para -> {
                     val img = IMAGE_LINE.matchEntire(block.text.trim())
                     val file = if (img == null) FILE_LINE.matchEntire(block.text.trim()) else null
+                    val voice = if (img == null && file == null) {
+                        VOICE_LINK_LINE.matchEntire(block.text.trim())
+                    } else {
+                        null
+                    }
                     when {
                         img != null -> AttachmentImage(img.groupValues[1])
                         file != null -> AttachmentFileRow(file.groupValues[1], file.groupValues[2])
+                        voice != null -> VoiceNoteCard(
+                            relPath = voice.groupValues[1],
+                            onAction = onVoiceAction,
+                        )
                         else -> MdInlineText(
                             text = block.text,
                             style = ts.body.copy(lineHeight = 24.sp, fontSize = fontSize.sp),
                             color = cs.onSurface,
                             highlight = highlight,
+                            selectable = selectable,
                         )
                     }
                 }
@@ -592,10 +670,13 @@ internal fun MdBlockContent(
                         .background(codeBg)
                         .padding(12.dp),
                 ) {
-                    BasicText(
-                        text = block.code,
-                        style = ts.body.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = cs.onSurface),
-                    )
+                    val codeContent: @Composable () -> Unit = {
+                        BasicText(
+                            text = block.code,
+                            style = ts.body.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = cs.onSurface),
+                        )
+                    }
+                    if (selectable) SelectionContainer { codeContent() } else codeContent()
                 }
 
                 is MdBlock.MindMap -> MindMapView(
@@ -620,53 +701,69 @@ internal fun MdBlockContent(
                         color = cs.onSurfaceVariant,
                         highlight = highlight,
                         modifier = Modifier.weight(1f),
+                        selectable = selectable,
                     )
                 }
 
                 is MdBlock.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val guideColor = cs.onSurfaceVariant.copy(alpha = 0.22f)
+                    val progressByLine = buildMap {
+                        block.items.forEachIndexed { index, parent ->
+                            if (parent.checked == null || parent.line < 0) return@forEachIndexed
+                            var total = 0
+                            var done = 0
+                            for (j in index + 1 until block.items.size) {
+                                val child = block.items[j]
+                                if (child.indent <= parent.indent) break
+                                val childChecked = child.checked
+                                if (childChecked != null && child.indent == parent.indent + 2) {
+                                    total++
+                                    if (childChecked) done++
+                                }
+                            }
+                            if (total > 0) put(parent.line, done to total)
+                        }
+                    }
                     block.items.forEach { item ->
-                        Row(verticalAlignment = Alignment.Top) {
-                            Spacer(Modifier.width((item.indent * 14).dp))
-                            if (item.checked != null) {
-                                val canToggle = onTaskToggle != null && item.line >= 0
-                                Box(
-                                    Modifier
-                                        .padding(top = 2.dp)
-                                        .then(
-                                            if (canToggle) {
-                                                Modifier
-                                                    .clip(CircleShape)
-                                                    .clickable { onTaskToggle?.invoke(item.line) }
-                                            } else {
-                                                Modifier
-                                            },
-                                        )
-                                        .padding(2.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Box(
-                                        Modifier
-                                            .size(18.dp)
-                                            .clip(CircleShape)
-                                            .then(
-                                                if (item.checked) {
-                                                    Modifier.background(cs.primary, CircleShape)
-                                                } else {
-                                                    Modifier.border(1.5.dp, cs.onSurfaceVariant, CircleShape)
-                                                },
-                                            ),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        if (item.checked) {
-                                            MochiLucideIcon(
-                                                "check",
-                                                size = 12.dp,
-                                                tint = cs.onPrimary,
-                                                contentDescription = "已完成",
+                        val child = item.indent > 0
+                        val checked = item.checked
+                        val rowContent: @Composable () -> Unit = {
+                            Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(
+                                    if (child) {
+                                        Modifier.drawBehind {
+                                            val x = ((item.indent - 1) * 14 + 7).dp.toPx()
+                                            drawLine(
+                                                color = guideColor,
+                                                start = Offset(x, -2.dp.toPx()),
+                                                end = Offset(x, size.height + 2.dp.toPx()),
+                                                strokeWidth = 1.dp.toPx(),
                                             )
                                         }
-                                    }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Spacer(Modifier.width((item.indent * 14).dp))
+                            if (checked != null) {
+                                val canToggle = onTaskToggle != null && item.line >= 0
+                                val onCheckedChange: ((Boolean) -> Unit)? = if (canToggle) {
+                                    { onTaskToggle?.invoke(item.line) }
+                                } else {
+                                    null
                                 }
+                                MochiCheckbox(
+                                    checked = checked,
+                                    onCheckedChange = onCheckedChange,
+                                    modifier = Modifier
+                                        .padding(top = if (child) 3.dp else 2.dp)
+                                        .size(if (child) 16.dp else 20.dp),
+                                    colors = taskColors,
+                                )
                             } else {
                                 BasicText(
                                     text = item.marker,
@@ -680,7 +777,30 @@ internal fun MdBlockContent(
                                 color = if (item.checked == true) cs.onSurfaceVariant else cs.onSurface,
                                 highlight = highlight,
                                 modifier = Modifier.weight(1f),
+                                selectable = selectable && checked == null,
                             )
+                            val progress = progressByLine[item.line]
+                            if (progress != null) {
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    "${progress.first}/${progress.second}",
+                                    style = ts.labelSmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        }
+                        val menuItems = if (checked != null && onTaskMenu != null && item.line >= 0) {
+                            onTaskMenu(item.line)
+                        } else {
+                            null
+                        }
+                        if (menuItems != null && menuItems.isNotEmpty()) {
+                            MochiContextMenu(items = menuItems, blurBackdrop = false) {
+                                rowContent()
+                            }
+                        } else {
+                            rowContent()
                         }
                     }
                 }
@@ -754,6 +874,9 @@ internal fun LazyListScope.MarkdownReaderItems(
     onTableEdit: ((tableSource: String) -> Unit)? = null,
     fontSize: Float = NoteFontSizes.DEFAULT_SP.toFloat(),
     onTaskToggle: ((line: Int) -> Unit)? = null,
+    onTaskMenu: ((line: Int) -> List<MochiItem>)? = null,
+    onVoiceAction: ((VoiceNoteAction, String) -> Unit)? = null,
+    selectable: Boolean = false,
 ) {
     if (topTitle != null) {
         item(key = "title", contentType = "title") {
@@ -772,6 +895,9 @@ internal fun LazyListScope.MarkdownReaderItems(
             onTableEdit = onTableEdit,
             fontSize = fontSize,
             onTaskToggle = onTaskToggle,
+            onTaskMenu = onTaskMenu,
+            onVoiceAction = onVoiceAction,
+            selectable = selectable,
         )
     }
     if (bottomContent != null) {

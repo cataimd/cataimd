@@ -28,6 +28,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -169,6 +171,19 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
         textStyles = uiTextStyles(uiFontScale.floatValue),
     ) {
         val nav = rememberMochiNavigator("root")
+        // 桌面小组件/快捷记录请求：先从任意 push 页面回到根页，再交给 RootTabs 切标签 / 开语音。
+        var pendingWidgetRequest by remember { mutableStateOf<WidgetRequest?>(null) }
+        val incomingWidgetRequest = WidgetRequestState.current
+        LaunchedEffect(incomingWidgetRequest?.id) {
+            val request = incomingWidgetRequest ?: return@LaunchedEffect
+            WidgetRequestState.clear()
+            if (nav.current == "editor") {
+                val save = WidgetRequestState.leaveSave?.second
+                if (save != null && !save()) return@LaunchedEffect
+            }
+            nav.popTo(0)
+            pendingWidgetRequest = request
+        }
         val toast = rememberMochiToastState()
         // Toast 用 Sheet 玻璃；之前因为顶层没有背景来源而回落成黑色纯色。
         // 给一个同页面底色的安全来源（不做整页录制），让 Mochi 的玻璃材质真正生效。
@@ -183,6 +198,7 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
         // 回收站正在预览的那一篇：列表点一条时设置，只读页读它
         val trashViewItem = remember { mutableStateOf<TrashItem?>(null) }
         val aiDraft = remember { AiSettingsDraft(context) }
+        val voiceDraft = remember { VoiceSettingsDraft(context) }
         val aiScope = remember { AiScopeDraft() }
         // 编辑器（push 页面）里点「问 AI」：先退回主页，再切到 AI 标签
         val aiTabRequest = remember { mutableStateOf(false) }
@@ -194,7 +210,12 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
             MochiNavHost(nav, Modifier.fillMaxSize(), spec = navSpec, windowGlass = false) { route ->
                 when (route) {
                     "root" -> key(projectRevision.value) {
-                        RootTabs(nav, toast, editorTarget, notesRefresh, trashRefresh, aiDraft, aiScope, aiTabRequest, openChatSessionId, uiFontScale, homeTree, bottomNavLabelMode)
+                        RootTabs(
+                            nav, toast, editorTarget, notesRefresh, trashRefresh, aiDraft, aiScope,
+                            aiTabRequest, openChatSessionId, uiFontScale, homeTree, bottomNavLabelMode,
+                            widgetRequest = pendingWidgetRequest,
+                            onWidgetRequestHandled = { pendingWidgetRequest = null },
+                        )
                     }
                     "editor" -> EditorScreen(
                         nav, toast, editorTarget.value, notesRefresh, aiScope,
@@ -225,6 +246,8 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
                     "chat-history" -> ChatHistoryScreen(nav, toast, openChatSessionId)
                     "about" -> AboutScreen(nav)
                     "providers" -> ProvidersScreen(nav, aiDraft)
+                    "voice" -> VoiceSettingsScreen(nav, toast, voiceDraft)
+                    "voice-providers" -> VoiceProvidersScreen(nav, voiceDraft)
                     "webdav-providers" -> WebDavProvidersScreen(nav)
                     "projects" -> ProjectsScreen(
                         nav, toast,
@@ -316,6 +339,8 @@ private fun RootTabs(
     uiFontScale: MutableFloatState,
     homeTree: MutableState<Boolean>,
     bottomNavLabelMode: MutableState<Int>,
+    widgetRequest: WidgetRequest? = null,
+    onWidgetRequestHandled: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -363,6 +388,8 @@ private fun RootTabs(
         )
     }
     val tabState = rememberMochiTabScaffoldState(TAB_NOTES)
+    var openVoiceRequest by remember { mutableStateOf(0) }
+    var pendingNewNoteTemplate by remember { mutableStateOf<String?>(null) }
 
     // 编辑器里点「问 AI」后：回到主页，把标签切到 AI
     LaunchedEffect(aiTabRequest.value) {
@@ -407,9 +434,37 @@ private fun RootTabs(
         }
     }
 
+    // 桌面「快捷记录」小组件：切到新笔记；语音再展开面板；待办插入一个 Markdown 待办项。
+    LaunchedEffect(widgetRequest?.id) {
+        val request = widgetRequest ?: return@LaunchedEffect
+        when (request.action) {
+            WIDGET_ACTION_VOICE -> {
+                tabState.select(TAB_NEW)
+                openVoiceRequest += 1
+            }
+            WIDGET_ACTION_NEW -> tabState.select(TAB_NEW)
+            WIDGET_ACTION_TODO -> {
+                if (tabState.selectedIndex == TAB_NEW) {
+                    val current = draft.bodyState.value
+                    val separator = if (current.text.isNotBlank() && !current.text.endsWith("\n")) "\n" else ""
+                    val next = current.text + separator + "- [ ] "
+                    draft.bodyState.record(TextFieldValue(next, TextRange(next.length)))
+                } else {
+                    pendingNewNoteTemplate = "- [ ] "
+                    tabState.select(TAB_NEW)
+                }
+            }
+        }
+        onWidgetRequestHandled()
+    }
+
     LaunchedEffect(tabState.selectedIndex) {
         if (tabState.selectedIndex == TAB_NEW) {
             draft.reset()
+            pendingNewNoteTemplate?.let { template ->
+                draft.bodyState.record(TextFieldValue(template, TextRange(template.length)))
+                pendingNewNoteTemplate = null
+            }
         } else {
             saveDraft()
         }
@@ -468,6 +523,8 @@ private fun RootTabs(
                     tabState.select(TAB_NOTES)
                 },
                 onSaveInbox = saveToInbox,
+                openVoiceRequest = openVoiceRequest,
+                onOpenVoiceHandled = { openVoiceRequest = 0 },
             )
             TAB_AI -> AiTab(
                 nav = nav,
@@ -476,6 +533,7 @@ private fun RootTabs(
                 aiScope = aiScope,
                 onOpenSettings = { tabState.select(TAB_SETTINGS) },
                 openChatSessionId = openChatSessionId,
+                notesRefresh = notesRefresh,
             )
             else -> SettingsScreen(nav, toast, editorTarget, aiDraft, uiFontScale, homeTree, bottomNavLabelMode)
         }

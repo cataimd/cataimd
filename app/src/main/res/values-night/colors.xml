@@ -1,3 +1,10 @@
 <resources>
     <color name="catnote_window_background">#111111</color>
+    <color name="catnote_splash_spinner">#F2F2F2</color>
+    <color name="widget_surface">#FF1B1B1A</color>
+    <color name="widget_primary">#FFF2F0EA</color>
+    <color name="widget_on_primary">#FF111111</color>
+    <color name="widget_on_primary_muted">#B3111111</color>
+    <color name="widget_secondary">#FF2A2926</color>
+    <color name="widget_on_secondary">#FFF2F0EA</color>
 </resources>

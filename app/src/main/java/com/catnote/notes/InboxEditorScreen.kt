@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import kotlinx.collections.immutable.persistentListOf
@@ -104,6 +105,7 @@ fun InboxEditorScreen(
     var savedTitle by remember(itemId) { mutableStateOf(item.title) }
     var savedBody by remember(itemId) { mutableStateOf(item.body) }
     var preview by remember(itemId) { mutableStateOf(false) }
+    var taskDialog by remember { mutableStateOf<TaskDialogState?>(null) }
     val bodyFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -137,6 +139,132 @@ fun InboxEditorScreen(
             savedTitle = t
             savedBody = b
             toast.show("已自动保存")
+        }
+    }
+
+    fun applyTaskMarkdown(newMd: String?, message: String, ai: Boolean, cursorOffset: Int? = null) {
+        if (newMd == null) {
+            toast.show("找不到这条待办，可能已经被修改")
+            return
+        }
+        val before = bodyState.value.text
+        val cursor = cursorOffset?.coerceIn(0, newMd.length) ?: newMd.length
+        bodyState.record(TextFieldValue(newMd, TextRange(cursor)))
+        val currentTitle = title
+        savedTitle = currentTitle
+        savedBody = newMd
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                InboxStore.update(context, item.id, currentTitle, newMd)
+            }
+        }
+        if (ai) {
+            AiChangeStore.recordInboxEdit(
+                context,
+                "AI 拆解子待办",
+                item.copy(body = before),
+            )
+        }
+        toast.show(message, subtitle = if (ai) "可在 AI 改动记录里撤销" else null)
+    }
+
+    fun handleVoiceAction(action: VoiceNoteAction, relPath: String) {
+        val meta = VoiceNoteStore.read(context, relPath)
+        when (action) {
+            VoiceNoteAction.ORGANIZE_NOTES,
+            VoiceNoteAction.EXTRACT_TODOS,
+            VoiceNoteAction.GENERATE_SUMMARY -> {
+                if (meta == null || meta.transcript.isBlank()) {
+                    toast.show("找不到这段录音的字幕")
+                    return
+                }
+                val transcript = meta.transcript
+                val kind = when (action) {
+                    VoiceNoteAction.ORGANIZE_NOTES -> VoiceOrganizeKind.NOTES
+                    VoiceNoteAction.EXTRACT_TODOS -> VoiceOrganizeKind.TODOS
+                    else -> VoiceOrganizeKind.SUMMARY
+                }
+                toast.show("AI 整理中…")
+                scope.launch {
+                    VoiceOrganizer.organize(context, transcript, kind).fold(
+                        onSuccess = { aiText ->
+                            val updated = VoiceNoteMarkdown.insertAfterAudio(
+                                bodyState.value.text,
+                                relPath,
+                                VoiceNoteStore.aiBlock(aiText),
+                            )
+                            if (updated == null) {
+                                toast.show("找不到这段录音")
+                            } else {
+                                val before = bodyState.value.text
+                                bodyState.record(TextFieldValue(updated, TextRange(updated.length)))
+                                val currentTitle = title
+                                withContext(Dispatchers.IO) {
+                                    InboxStore.update(context, item.id, currentTitle, updated)
+                                }
+                                AiChangeStore.recordInboxEdit(
+                                    context,
+                                    "AI 整理语音笔记",
+                                    item.copy(body = before),
+                                )
+                                savedTitle = currentTitle
+                                savedBody = updated
+                                toast.show("已插入 AI 整理", subtitle = "可在 AI 改动记录里撤销")
+                            }
+                        },
+                        onFailure = { e ->
+                            toast.show(e.message?.takeIf { it.isNotBlank() } ?: "AI 整理失败")
+                        },
+                    )
+                }
+            }
+
+            VoiceNoteAction.DELETE_KEEP_CAPTIONS -> {
+                val captions = meta?.let { VoiceNoteStore.captionsText(it) }.orEmpty()
+                if (captions.isBlank()) {
+                    toast.show("找不到这段录音的字幕，未删除")
+                    return
+                }
+                val updated = VoiceNoteMarkdown.replaceAudioWithCaptions(
+                    bodyState.value.text,
+                    relPath,
+                    captions,
+                )
+                if (updated == null) {
+                    toast.show("找不到这段录音")
+                    return
+                }
+                bodyState.record(TextFieldValue(updated, TextRange(updated.length)))
+                val currentTitle = title
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        InboxStore.update(context, item.id, currentTitle, updated)
+                    }
+                    savedTitle = currentTitle
+                    savedBody = updated
+                    VoiceNoteStore.deleteFiles(context, relPath)
+                    toast.show("音频已删除，字幕已保留")
+                }
+            }
+
+            VoiceNoteAction.DELETE_ALL -> {
+                val updated = VoiceNoteMarkdown.removeAudio(bodyState.value.text, relPath)
+                if (updated == null) {
+                    toast.show("找不到这段录音")
+                    return
+                }
+                bodyState.record(TextFieldValue(updated, TextRange(updated.length)))
+                val currentTitle = title
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        InboxStore.update(context, item.id, currentTitle, updated)
+                    }
+                    savedTitle = currentTitle
+                    savedBody = updated
+                    VoiceNoteStore.deleteFiles(context, relPath)
+                    toast.show("音频和字幕已删除")
+                }
+            }
         }
     }
 
@@ -308,6 +436,33 @@ fun InboxEditorScreen(
                             MarkdownView(
                                 markdown = bodyState.value.text,
                                 modifier = Modifier.fillMaxWidth(),
+                                selectable = true,
+                                onVoiceAction = { action, relPath ->
+                                    handleVoiceAction(action, relPath)
+                                },
+                                onTaskToggle = { line ->
+                                    val nextText = SubtaskMarkdown.toggleTask(bodyState.value.text, line)
+                                    if (nextText != null) {
+                                        bodyState.record(TextFieldValue(nextText, TextRange(nextText.length)))
+                                        saveNow()
+                                    }
+                                },
+                                onTaskMenu = { line ->
+                                    buildTaskMenuItems(
+                                        markdown = bodyState.value.text,
+                                        sourceLine = line,
+                                        onAddChild = { taskDialog = TaskDialogState.AddChild(it) },
+                                        onMove = { source, target ->
+                                            applyTaskMarkdown(
+                                                SubtaskMarkdown.moveTask(bodyState.value.text, source, target),
+                                                if (target == null) "已提升为顶层待办" else "已移动待办",
+                                                false,
+                                            )
+                                        },
+                                        onAi = { taskDialog = TaskDialogState.AiBreakdown(it) },
+                                        onDelete = { taskDialog = TaskDialogState.Delete(it) },
+                                    )
+                                },
                             )
                         }
                         Spacer(Modifier.height(24.dp))
@@ -365,6 +520,22 @@ fun InboxEditorScreen(
                 onInsertMindMap = {
                     mindMapDraft = "# 主题\n- 分支一\n- 分支二"
                     mindMapComposer = true
+                },
+                voiceFolder = item.category,
+                onVoiceMarkdown = { markdown ->
+                    val before = bodyState.value.text
+                    bodyState.record(insertSnippet(bodyState.value, markdown))
+                    if (markdown.contains("**AI 整理**")) {
+                        AiChangeStore.recordInboxEdit(
+                            context,
+                            "AI 整理语音笔记",
+                            item.copy(body = before),
+                        )
+                        toast.show("已插入 AI 整理", subtitle = "可在 AI 改动记录里撤销")
+                    }
+                    if (markdown.lineSequence().any { VOICE_LINK_LINE.matchEntire(it.trim()) != null }) {
+                        preview = true
+                    }
                 },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
@@ -507,6 +678,15 @@ fun InboxEditorScreen(
             }
         }
     }
+
+    TaskMenuDialogs(
+        dialog = taskDialog,
+        markdown = { bodyState.value.text },
+        noteTitle = title,
+        toast = toast,
+        onDismiss = { taskDialog = null },
+        onChange = { newMd, message, ai, cursor -> applyTaskMarkdown(newMd, message, ai, cursor) },
+    )
 
     if (confirmDelete) {
         MochiDialog(

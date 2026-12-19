@@ -1,3 +1,11 @@
 <resources>
     <string name="app_name">cataimd</string>
+    <string name="widget_quick_capture_label">CatNote 快捷记录</string>
+    <string name="widget_quick_capture_description">快速记笔记、待办或语音</string>
+    <string name="widget_brand">CatNote</string>
+    <string name="widget_subtitle">快速记录</string>
+    <string name="widget_voice">语音</string>
+    <string name="widget_new">新笔记</string>
+    <string name="widget_quick_note">记一条</string>
+    <string name="widget_todo">待办</string>
 </resources>

@@ -243,7 +243,7 @@ internal fun TocSheet(
         if (onSaveToc(entries)) {
             saved = true
             aiUsed = false
-            toast.show("目录已保存")
+            toast.show("目录已保存", subtitle = "可在 AI 改动记录里撤销")
         } else {
             toast.show("目录保存失败")
         }

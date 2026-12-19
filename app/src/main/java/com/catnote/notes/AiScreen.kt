@@ -60,6 +60,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,12 +84,12 @@ import ui.feice.mochi.basic.MochiDialog
 import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiSegmentedControl
+import ui.feice.mochi.basic.rememberMochiSheetState
 import ui.feice.mochi.basic.MochiDialogScrollContent
 import ui.feice.mochi.basic.MochiDropdown
 import ui.feice.mochi.basic.MochiDropdownDefaults
 import ui.feice.mochi.basic.MochiPopoverBox
 import ui.feice.mochi.basic.MochiEmptyState
-import ui.feice.mochi.basic.MochiIconButton
 import ui.feice.mochi.basic.MochiIconDropdown
 import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiRemovableChip
@@ -120,14 +121,35 @@ private fun authorizedNotes(context: Context, scope: AiScopeDraft): List<AiNote>
         scope.category.isNullOrBlank() -> all
         else -> all.filter { n -> n.folder == scope.category || n.folder.startsWith("$scope.category/") }
     }
-    return selected.map { AiNote(it.title, it.folder, NoteRepository.read(context, it.uri)) }
+    return selected.map {
+        AiNote(
+            title = it.title,
+            folder = it.folder,
+            content = NoteSearch.text(context, it.uri),
+            uri = it.uri,
+        )
+    }
 }
 
 /** 中转站范围：只读选中的中转站条目。 */
 private fun authorizedInbox(context: Context, scope: AiScopeDraft): List<AiNote> {
     if (!scope.inboxScope || scope.inboxIds.isEmpty()) return emptyList()
     return scope.inboxIds.mapNotNull { id -> InboxStore.get(context, id) }
-        .map { AiNote(it.title, "中转站", it.body) }
+        .map { AiNote(it.title, "中转站", NoteSearch.withVoiceCaptions(context, it.body), "inbox:${it.id}") }
+}
+
+/** 给当前回答标注知识库范围，方便用户知道 AI 这次“看了哪里”。 */
+private fun aiScopeLabel(scope: AiScopeDraft, noteCount: Int): String {
+    val parts = mutableListOf<String>()
+    if (scope.inboxScope) parts += "中转站 ${scope.inboxIds.size} 条"
+    when {
+        scope.noteUri != null -> parts += "当前笔记：${scope.noteTitle?.takeIf { it.isNotBlank() } ?: "未命名"}"
+        !scope.category.isNullOrBlank() -> parts += "分类：${scope.category}"
+        scope.selectedNoteUris.isNotEmpty() -> parts += "选定笔记 ${scope.selectedNoteUris.size} 篇"
+        scope.inboxScope && scope.inboxIds.isNotEmpty() -> Unit
+        else -> parts += "项目全部笔记 $noteCount 篇"
+    }
+    return parts.joinToString(" + ").ifBlank { "无笔记" }
 }
 
 internal fun formatSessionDate(ts: Long): String =
@@ -141,11 +163,15 @@ fun AiTab(
     aiScope: AiScopeDraft,
     onOpenSettings: () -> Unit,
     openChatSessionId: MutableState<String?>,
+    notesRefresh: MutableState<Int>,
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     var input by rememberSaveable { mutableStateOf("") }
+    var webSearchEnabled by remember { mutableStateOf(Prefs.isWebSearchEnabled(context)) }
+    val changesSheetState = rememberMochiSheetState()
     // 提问范围弹窗（标准 MochiDialog：中转站 / 全部笔记 / 全部 多选）
     var showContentPicker by remember { mutableStateOf(false) }
     var fullscreenInput by remember { mutableStateOf(false) }
@@ -235,6 +261,13 @@ fun AiTab(
         aiScope.clearInbox()
     }
 
+    fun toggleWebSearch() {
+        val next = !webSearchEnabled
+        webSearchEnabled = next
+        Prefs.setWebSearchEnabled(context, next)
+        toast.show(if (next) "联网搜索：自动" else "联网搜索已关闭")
+    }
+
     fun copyText(text: String) {
         clipboard.setText(AnnotatedString(text))
         toast.show("已复制")
@@ -249,14 +282,92 @@ fun AiTab(
             .onFailure { toast.show("没有可用的分享方式") }
     }
 
+    fun openSource(source: ChatSource) {
+        when (source.kind) {
+            "note" -> {
+                if (source.uri.isNotBlank()) {
+                    editorTarget.value = EditorTarget(
+                        uri = source.uri,
+                        folder = source.detail.takeIf { it.isNotBlank() },
+                        title = source.title,
+                    )
+                    nav.push("editor")
+                }
+            }
+            "web" -> if (source.url.isNotBlank()) {
+                runCatching { uriHandler.openUri(source.url) }
+                    .onFailure { toast.show("无法打开这个链接") }
+            }
+        }
+    }
+
+    fun showChangeToast(title: String, change: AiChange?) {
+        if (change == null) {
+            toast.show(title)
+            return
+        }
+        toast.show(
+            title = title,
+            subtitle = "点此撤销",
+            durationMillis = 5000,
+            onClick = {
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) { AiChangeStore.restore(context, change.id) }
+                    if (ok) {
+                        notesRefresh.value++
+                        toast.show("已撤销这次 AI 改动")
+                    } else {
+                        toast.show("撤销失败，文件可能已经被移动或删除")
+                    }
+                }
+            },
+        )
+    }
+
+    fun saveReplyAsNote(text: String, folder: String?) {
+        val title = text.lineSequence().firstOrNull { it.isNotBlank() }
+            ?.removePrefix("#")?.trim()?.take(24) ?: "AI 回复"
+        val note = NoteRepository.create(context, folder, title, text)
+        if (note == null) {
+            toast.show("保存失败，请先新建项目并选择文件夹")
+        } else {
+            val change = AiChangeStore.recordNoteCreated(context, "AI 存为笔记", note)
+            notesRefresh.value++
+            showChangeToast("已存为笔记", change)
+        }
+    }
+
     fun adoptReply(text: String) {
         if (aiScope.inboxIds.isEmpty()) {
             toast.show("请先选择中转站条目")
             return
         }
+        val ids = aiScope.inboxIds.toList()
         scope.launch {
-            val newId = withContext(Dispatchers.IO) { InboxStore.adopt(context, aiScope.inboxIds.toList(), text) }
-            toast.show(if (newId != null) "已生成整理稿" else "已采纳到草稿")
+            val (newId, change) = withContext(Dispatchers.IO) {
+                val before = if (ids.size == 1) InboxStore.get(context, ids.first()) else null
+                val adoptedId = InboxStore.adopt(context, ids, text)
+                val change = if (ids.size == 1 && before != null) {
+                    val after = InboxStore.get(context, ids.first())
+                    if (after != null && after.body != before.body) {
+                        AiChangeStore.recordInboxEdit(context, "AI 采纳并合并", before)
+                    } else {
+                        null
+                    }
+                } else if (adoptedId != null) {
+                    val item = InboxStore.get(context, adoptedId)
+                    AiChangeStore.recordInboxCreated(context, "AI 采纳并合并", adoptedId, item?.title ?: "整理稿")
+                } else {
+                    null
+                }
+                adoptedId to change
+            }
+            val ok = if (ids.size == 1) change != null else newId != null
+            if (ok) {
+                showChangeToast(if (newId != null) "已生成整理稿" else "已采纳到草稿", change)
+            } else {
+                toast.show("采纳失败")
+            }
         }
     }
 
@@ -272,6 +383,7 @@ fun AiTab(
         scope.launch {
             val notes = authorizedNotes(context, aiScope)
             val inbox = authorizedInbox(context, aiScope)
+            val scopeLabel = aiScopeLabel(aiScope, notes.size)
             val ctx = buildString {
                 append(AiClient.buildContext(notes))
                 if (inbox.isNotEmpty()) {
@@ -282,32 +394,55 @@ fun AiTab(
                     }
                 }
             }
-            // 检测到「联网搜索 / 上网搜 / 搜一下」这类话就先去网上找，再把结果给 AI
-            val webQuery = extractWebQuery(q)
+            // 默认自动联网：明确“帮我搜 / 联网搜”、问现实/最新信息，或问题在设定文档里覆盖不足时才搜。
+            // 用户在加号菜单里关闭后，任何问题都不再联网。
+            val webQuery = if (
+                webSearchEnabled && q.isNotBlank() &&
+                shouldAutoWebSearch(q, notes, inbox, atts.isNotEmpty())
+            ) {
+                extractWebQuery(q, force = true)?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
             val webResults = if (webQuery != null) WebSearch.search(webQuery) else emptyList()
             val baseSystem = "你是 CatNote 的笔记助手，也是一个知识丰富的大模型。回答规则：\n" +
                 "1. 用户的问题如果在「笔记（文档）」里能找到答案，优先按文档回答，不要与文档冲突，并说明这是笔记里的内容。\n" +
                 "2. 【硬性要求】文档里没有的内容，你必须直接用你自己训练时学到的知识来回答，就像正常的大模型助手一样。禁止因为「文档里没有」就说「不知道」「无法回答」「不要编造」；只有当你对这个知识点确实完全不了解时，才可以说不知道。\n" +
                 "3. 本次消息里如果提供了「网络搜索结果」，涉及现实世界、最新信息或需要核实的事实，优先基于这些结果回答；如果没有提供网络搜索结果，就照常按第 2 条用自身知识回答，不要反复说「联网失败」或「没有搜索结果」。\n" +
-                "4. 回答末尾分段落标注来源，只写你实际用到的来源：\n" +
-                "   「根据我的笔记：」写来自文档的结论；\n" +
-                "   「来自联网搜索：」写来自网络搜索的结论；\n" +
-                "   「来自我的知识：」写来自你自身知识的结论（这部分未经联网核实，可能过时或不准确）。\n" +
+                "4. 来源：如果本次提供了「来源编号」，在用到某来源的句子末尾标注 [N1] / [I1] / [W1] / [F1]；只使用真实存在且确实用到的编号，不要编造。若依据你自己的训练知识回答，请标注 [K]。App 会在回答末尾展示来源，正文里不要另写来源清单。\n" +
                 "笔记的名称和分类都在上下文的「笔记目录」里，提到某篇笔记时请写出它的名称。"
             val inboxSystem = "你在帮用户整理「中转站」里还没成型的设想。正式笔记是已确定的设定，只作依据和约束；中转站内容是草稿。请先梳理、指出与正式设定的冲突，只给 2–3 个方向，不要直接改写正文，除非用户要求。"
-            val system = if (aiScope.inboxScope) baseSystem + "\n\n" + inboxSystem else baseSystem
+            val system = (if (aiScope.inboxScope) baseSystem + "\n\n" + inboxSystem else baseSystem) +
+                if (!webSearchEnabled) {
+                    "\n\n用户当前关闭了自动联网。不要声称已联网搜索，也不要引用网络结果；只使用笔记和自身知识回答。"
+                } else {
+                    ""
+                }
             val ask = q.ifBlank { "请看看这些附件，说明里面有什么、要点是什么。" }
 
             // 附件准备放 IO 线程：图片转 base64，文件读文本内容
             val imgs = atts.filter { it.kind == "image" }
             val files = atts.filter { it.kind == "file" }
-            val (encoded, fileTexts) = withContext(Dispatchers.IO) {
-                val enc = imgs.mapNotNull { ChatImages.encode(it.path) }
+            val (encodedPairs, fileTexts) = withContext(Dispatchers.IO) {
+                val enc = imgs.mapNotNull { a -> ChatImages.encode(a.path)?.let { a to it } }
                 val ft = files.map { it to ChatFiles.text(it.path) }
                 enc to ft
             }
+            val encoded = encodedPairs.map { it.second }
+            val citedImages = encodedPairs.map { it.first }
+            val citationCtx = buildAiCitationContext(
+                notes = notes,
+                inbox = inbox,
+                webResults = webResults,
+                files = fileTexts.map { it.first },
+                images = citedImages,
+            )
 
             val user = buildString {
+                if (citationCtx.promptSection.isNotBlank()) {
+                    append(citationCtx.promptSection)
+                    append("\n\n")
+                }
                 if (ctx.isNotBlank()) {
                     append("以下是授权范围内的内容（「笔记目录」列出全部正式笔记名称；若含「中转站内容」，则是用户选中的草稿）：\n\n")
                     append(ctx)
@@ -333,17 +468,30 @@ fun AiTab(
                             if (r.snippet.isNotBlank()) append("   摘要：").append(r.snippet).append("\n")
                         }
                         append("\n")
-                        append("回答时请严格区分：哪些结论来自上面的笔记、哪些来自网络搜索，并按规则分别标注来源。\n\n")
+                        append("请按来源编号引用上面的联网结果（如 [W1]）；不要编造不存在的网页或编号。\n\n")
                     } else {
-                        append("（说明：这次联网搜索没有取到内容，但这不影响你回答。你仍然必须用你自己学过的知识，把用户问的这个问题认真、完整地回答出来，不要再说「联网失败」「没有搜索结果」「无法回答」「不知道」这类话，除非你对这个知识点确实完全没有印象。回答后请标注「来自我的知识」。）\n\n")
+                        append("（说明：这次联网搜索没有取到内容，但这不影响你回答。你仍然必须用你自己学过的知识，把用户问的这个问题认真、完整地回答出来，不要再说「联网失败」「没有搜索结果」「无法回答」「不知道」这类话，除非你对这个知识点确实完全没有印象。涉及到自身知识的句子请标注 [K]。）\n\n")
                     }
                 }
                 append("请回答：").append(ask)
             }
             val result = AiClient.chat(AiClient.currentConfig(context), system, user, encoded)
-            val text = result.getOrElse { e ->
-                val msg = e.message ?: e.javaClass.simpleName
-                when {
+            val answer = result.getOrNull()
+            if (answer != null) {
+                val (clean, sources) = applyAiCitations(answer, citationCtx)
+                messages.add(
+                    ChatMessage(
+                        role = "assistant",
+                        text = clean,
+                        sources = sources,
+                        scopeLabel = scopeLabel,
+                        webQuery = webQuery,
+                    ),
+                )
+            } else {
+                val e = result.exceptionOrNull()
+                val msg = e?.message ?: e?.javaClass?.simpleName ?: "未知错误"
+                val text = when {
                     msg.contains("401") ->
                         "请求失败：$msg\n\n提示：401 说明鉴权没通过，一般是 API Key 填错、Key 已过期/欠费，或者 Key 和所选的服务商不是同一家。请到设置里检查 API Key。"
                     msg.contains("Invalid host") || msg.contains("Unable to resolve host") ->
@@ -355,8 +503,8 @@ fun AiTab(
                         "请求失败：$msg\n\n提示：连不上服务器，请检查手机网络后重试。"
                     else -> "请求失败：$msg"
                 }
+                messages.add(ChatMessage("assistant", text))
             }
-            messages.add(ChatMessage("assistant", text))
             loading = false
         }
     }
@@ -370,49 +518,77 @@ fun AiTab(
     val bottomBarInset = remember { bottomBarInsetAtEnter }
     val dockContent = (maxOf(bottomBarInset, imeBottom) - maxOf(imeBottom, navBottom)).coerceAtLeast(0.dp)
 
-    // 输入坞里的两个插槽：待发送附件芯片行 + 展开面板（相册 / 文件 / 全屏输入）
-    val attachmentsSlot: (@Composable () -> Unit)? =
-        if (pendingAttachments.isEmpty()) {
-            null
-        } else {
-            {
-                AttachmentChips(
-                    attachments = pendingAttachments,
-                    onRemove = { a ->
-                        pendingAttachments.remove(a)
-                        if (a.kind == "image") ChatImages.delete(a.path) else ChatFiles.delete(a.path)
+    // 只有有附件时才显示输入坞里的附件芯片行；联网开关放到左下角的小地球按钮。
+    val attachmentsSlot: (@Composable () -> Unit)? = if (pendingAttachments.isEmpty()) {
+        null
+    } else {
+        {
+            AttachmentChips(
+                attachments = pendingAttachments,
+                onRemove = { a ->
+                    pendingAttachments.remove(a)
+                    if (a.kind == "image") ChatImages.delete(a.path) else ChatFiles.delete(a.path)
+                },
+            )
+        }
+    }
+    // 输入条左边 + 的展开菜单：联网开关放在这里，默认“自动”。
+    val attachItems = remember(webSearchEnabled, fullscreenInput) {
+        buildList {
+            add(
+                MochiItem(
+                    if (webSearchEnabled) "联网搜索：自动" else "联网搜索：已关闭",
+                    checked = webSearchEnabled,
+                    icon = { MochiLucideIcon("globe", tint = it) },
+                    onClick = {
+                        attachOpen = false
+                        toggleWebSearch()
                     },
+                ),
+            )
+            add(
+                MochiItem(
+                    "相册",
+                    icon = { MochiLucideIcon("image-plus", tint = it) },
+                    onClick = {
+                        attachOpen = false
+                        pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                ),
+            )
+            add(
+                MochiItem(
+                    "文件",
+                    icon = { MochiLucideIcon("file-text", tint = it) },
+                    onClick = {
+                        attachOpen = false
+                        pickFile.launch(arrayOf("*/*"))
+                    },
+                ),
+            )
+            if (!fullscreenInput) {
+                add(
+                    MochiItem(
+                        "全屏写",
+                        icon = { MochiLucideIcon("maximize-2", tint = it) },
+                        onClick = {
+                            attachOpen = false
+                            fullscreenInput = true
+                        },
+                    ),
                 )
             }
-        }
-    // 输入条左边 + 的展开菜单
-    val attachItems = remember {
-        persistentListOf(
-            MochiItem(
-                "相册",
-                icon = { MochiLucideIcon("image-plus", tint = it) },
-                onClick = {
-                    attachOpen = false
-                    pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                },
-            ),
-            MochiItem(
-                "文件",
-                icon = { MochiLucideIcon("file-text", tint = it) },
-                onClick = {
-                    attachOpen = false
-                    pickFile.launch(arrayOf("*/*"))
-                },
-            ),
-            MochiItem(
-                "全屏写",
-                icon = { MochiLucideIcon("maximize-2", tint = it) },
-                onClick = {
-                    attachOpen = false
-                    fullscreenInput = true
-                },
-            ),
-        )
+            add(
+                MochiItem(
+                    "AI 改动记录",
+                    icon = { MochiLucideIcon("rotate-ccw", tint = it) },
+                    onClick = {
+                        attachOpen = false
+                        changesSheetState.show()
+                    },
+                ),
+            )
+        }.toPersistentList()
     }
 
     if (fullscreenInput) {
@@ -429,17 +605,29 @@ fun AiTab(
                     MochiBarButton(text = "取消", onClick = { fullscreenInput = false })
                 },
                 actions = {
+                    MochiIconDropdown(
+                        expanded = attachOpen,
+                        onExpandedChange = { attachOpen = it },
+                        items = attachItems,
+                        onItemClick = {},
+                        size = 38.dp,
+                        behavior = MochiDropdownDefaults.iconBehavior(upward = false),
+                    ) {
+                        MochiLucideIcon("plus", size = 22.dp, contentDescription = "更多输入选项")
+                    }
                     MochiBarButton(text = "发送", onClick = { send(); fullscreenInput = false })
                 },
             )
-            AttachmentChips(
-                attachments = pendingAttachments,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                onRemove = { a ->
-                    pendingAttachments.remove(a)
-                    if (a.kind == "image") ChatImages.delete(a.path) else ChatFiles.delete(a.path)
-                },
-            )
+            if (pendingAttachments.isNotEmpty()) {
+                AttachmentChips(
+                    attachments = pendingAttachments,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    onRemove = { a ->
+                        pendingAttachments.remove(a)
+                        if (a.kind == "image") ChatImages.delete(a.path) else ChatFiles.delete(a.path)
+                    },
+                )
+            }
             BasicTextField(
                 value = input,
                 onValueChange = { input = it },
@@ -479,6 +667,9 @@ fun AiTab(
                     }
                 },
                 actions = {
+                    MochiBarIconButton(onClick = { changesSheetState.show() }) {
+                        MochiLucideIcon("rotate-ccw", size = 22.dp, contentDescription = "AI 改动记录")
+                    }
                     MochiBarIconButton(onClick = { newChat() }) {
                         MochiLucideIcon("plus", size = 22.dp, contentDescription = "新建对话")
                     }
@@ -525,6 +716,7 @@ fun AiTab(
                             },
                             onAdopt = { adoptReply(it) },
                             onShare = { shareText(it) },
+                            onOpenSource = { openSource(it) },
                         )
                     }
                     // 底部让位给悬浮输入坞
@@ -561,7 +753,7 @@ fun AiTab(
                         size = 38.dp,
                         behavior = MochiDropdownDefaults.iconBehavior(upward = true),
                     ) {
-                        MochiLucideIcon("plus", size = 22.dp, contentDescription = "添加附件")
+                        MochiLucideIcon("plus", size = 22.dp, contentDescription = "添加附件和联网设置")
                     }
                 },
                 modifier = Modifier
@@ -729,10 +921,7 @@ fun AiTab(
                             title = "全部笔记",
                             leading = { MochiLucideIcon("notebook-text") },
                             onClick = {
-                                val title = text.lineSequence().firstOrNull { it.isNotBlank() }
-                                    ?.removePrefix("#")?.trim()?.take(24) ?: "AI 回复"
-                                val note = NoteRepository.create(context, null, title, text)
-                                toast.show(if (note != null) "已存为笔记" else "保存失败，请先新建项目并选择文件夹")
+                                saveReplyAsNote(text, null)
                                 showNoteSavePicker = false
                             },
                         )
@@ -741,10 +930,7 @@ fun AiTab(
                                 title = c,
                                 leading = { MochiLucideIcon("folder") },
                                 onClick = {
-                                    val title = text.lineSequence().firstOrNull { it.isNotBlank() }
-                                        ?.removePrefix("#")?.trim()?.take(24) ?: "AI 回复"
-                                    val note = NoteRepository.create(context, c, title, text)
-                                    toast.show(if (note != null) "已存为笔记" else "保存失败，请先新建项目并选择文件夹")
+                                    saveReplyAsNote(text, c)
                                     showNoteSavePicker = false
                                 },
                             )
@@ -754,6 +940,12 @@ fun AiTab(
             }
         }
     }
+
+    AiChangesSheet(
+        state = changesSheetState,
+        toast = toast,
+        onRestored = { notesRefresh.value++ },
+    )
 }
 
 @Composable
@@ -764,6 +956,7 @@ private fun ChatBubble(
     onToNote: (String) -> Unit,
     onAdopt: (String) -> Unit,
     onShare: (String) -> Unit,
+    onOpenSource: (ChatSource) -> Unit,
 ) {
     val isUser = m.role == "user"
     Column(
@@ -809,6 +1002,10 @@ private fun ChatBubble(
             }
         }
 
+        if (!isUser && (m.scopeLabel.isNotBlank() || m.sources.isNotEmpty() || m.webQuery != null)) {
+            ChatSourcesPanel(m = m, onOpenSource = onOpenSource)
+        }
+
         // 每条 AI 回复底部放文字按钮
         if (!isUser && m.text.isNotBlank()) {
             Row(
@@ -824,6 +1021,98 @@ private fun ChatBubble(
                 ReplyTextButton("分享") { onShare(m.text) }
             }
         }
+    }
+}
+
+@Composable
+private fun ChatSourcesPanel(m: ChatMessage, onOpenSource: (ChatSource) -> Unit) {
+    val cs = MochiTheme.colorScheme
+    val ts = MochiTheme.textStyles
+    val read = m.sources.filter { it.kind != "model" }
+    val cited = m.sources.filter { it.used }
+    val webFailed = !m.webQuery.isNullOrBlank() && read.none { it.kind == "web" }
+    var expanded by remember(m.ts) { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, start = 2.dp, end = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        if (m.scopeLabel.isNotBlank()) {
+            Text(
+                "知识库：${m.scopeLabel}",
+                style = ts.labelSmall,
+                color = cs.onSurfaceVariant,
+            )
+        }
+        if (!m.webQuery.isNullOrBlank()) {
+            Text(
+                if (webFailed) "联网搜索：${m.webQuery}（没有取到结果）" else "联网搜索：${m.webQuery}",
+                style = ts.labelSmall,
+                color = cs.onSurfaceVariant,
+            )
+        }
+        if (cited.isNotEmpty()) {
+            Text("引用来源", style = ts.labelSmall, color = cs.onSurfaceVariant)
+            cited.forEach { source -> ChatSourceRow(source, onOpenSource) }
+        } else if (read.isNotEmpty()) {
+            Text("未标注具体引用来源", style = ts.labelSmall, color = cs.onSurfaceVariant)
+        }
+        if (read.isNotEmpty()) {
+            Text("本次读取 ${read.size} 个来源", style = ts.labelSmall, color = cs.onSurfaceVariant)
+            read.take(if (expanded) read.size else 5).forEach { source -> ChatSourceRow(source, onOpenSource) }
+            if (read.size > 5) {
+                MochiButton(
+                    onClick = { expanded = !expanded },
+                    style = MochiButtonStyle.Text,
+                    minHeight = 28.dp,
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                ) {
+                    Text(if (expanded) "收起" else "展开全部", style = ts.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatSourceRow(source: ChatSource, onOpenSource: (ChatSource) -> Unit) {
+    val cs = MochiTheme.colorScheme
+    val ts = MochiTheme.textStyles
+    val label = when (source.kind) {
+        "note" -> "笔记 · ${source.title}" + source.detail.takeIf { it.isNotBlank() }?.let { "（$it）" }.orEmpty()
+        "inbox" -> "中转站 · ${source.title}"
+        "web" -> "网页 · ${source.title}"
+        "file" -> "文件 · ${source.title}"
+        "image" -> "图片 · ${source.title}"
+        "model" -> "模型自身知识 · 未经联网核实"
+        else -> source.title
+    }
+    val openable = (source.kind == "note" && source.uri.isNotBlank()) ||
+        (source.kind == "web" && source.url.isNotBlank())
+    if (openable) {
+        MochiButton(
+            onClick = { onOpenSource(source) },
+            style = MochiButtonStyle.Text,
+            minHeight = 30.dp,
+            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+        ) {
+            Text(
+                label,
+                style = ts.labelSmall,
+                color = cs.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    } else {
+        Text(
+            label,
+            style = ts.labelSmall,
+            color = cs.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -890,7 +1179,6 @@ private fun AttachmentChips(
     modifier: Modifier = Modifier,
     onRemove: (ChatAttachment) -> Unit,
 ) {
-    if (attachments.isEmpty()) return
     MochiChipGroup(
         modifier = modifier.fillMaxWidth(),
         wrap = true,

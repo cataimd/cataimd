@@ -9,6 +9,7 @@ package com.catnote.notes
  */
 
 
+import android.view.View
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,6 +22,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -61,7 +63,10 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,8 +81,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
@@ -95,6 +107,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.TextLayoutResult
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toPersistentList
 import ui.feice.mochi.basic.MochiBarButton
 import ui.feice.mochi.basic.MochiBarGroup
@@ -104,12 +117,15 @@ import ui.feice.mochi.basic.MochiBottomToolbar
 import ui.feice.mochi.basic.MochiButton
 import ui.feice.mochi.basic.MochiButtonColors
 import ui.feice.mochi.basic.MochiButtonDefaults
+import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiDialog
 import ui.feice.mochi.basic.MochiDialogAction
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiDialogTextField
 import ui.feice.mochi.basic.MochiDropdown
 import ui.feice.mochi.basic.MochiDropdownDefaults
+import ui.feice.mochi.basic.MochiEditMenu
+import ui.feice.mochi.basic.MochiEditMenuItem
 import ui.feice.mochi.basic.MochiIconDropdown
 import ui.feice.mochi.basic.MochiPopoverBox
 import ui.feice.mochi.basic.MochiIconButton
@@ -124,6 +140,7 @@ import ui.feice.mochi.basic.MochiStepper
 import ui.feice.mochi.basic.MochiToastState
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.basic.rememberMochiSheetState
+import ui.feice.mochi.basic.MochiSheetDetent
 import ui.feice.mochi.effect.glass.MochiBackdrop
 import ui.feice.mochi.effect.glass.rememberMochiBackdrop
 import ui.feice.mochi.effect.glass.mochiBottomBackdropSource
@@ -634,6 +651,55 @@ internal fun FormatToolbar(
     }
 }
 
+/** 高亮颜色横向面板：一排色点 + 短标签，最后一个用于取消高亮。 */
+@Composable
+private fun HighlightColorPalette(
+    onPick: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    val cs = MochiTheme.colorScheme
+    val ts = MochiTheme.textStyles
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top,
+    ) {
+        MarkdownHighlights.options.forEach { (token, label) ->
+            Column(
+                Modifier.width(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                MochiIconButton(
+                    onClick = { onPick(token) },
+                    style = MochiButtonStyle.Text,
+                    size = 28.dp,
+                ) {
+                    MochiLucideIcon(
+                        "circle",
+                        size = 18.dp,
+                        style = MochiIconStyle.Filled,
+                        tint = if (token.isEmpty()) cs.onSurfaceVariant else MarkdownHighlights.swatch(token, cs.isDark),
+                    )
+                }
+                Text(label, style = ts.labelSmall, color = cs.onSurface, maxLines = 1)
+            }
+        }
+        Column(
+            Modifier.width(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            MochiIconButton(
+                onClick = onClear,
+                style = MochiButtonStyle.Text,
+                size = 28.dp,
+            ) {
+                MochiLucideIcon("remove-formatting", size = 18.dp)
+            }
+            Text("清除", style = ts.labelSmall, color = cs.onSurface, maxLines = 1)
+        }
+    }
+}
+
 /**
  * 编辑区底部悬浮工具栏（编辑页 / 新建页 / 中转站编辑页共用）：
  * 左加号固定圆按钮，右格式胶囊固定圆角、内部横向滚动；整条无白底，浮在键盘 / Dock 上方。
@@ -646,6 +712,11 @@ internal fun EditorBottomToolbar(
     onAttachOpenChange: (Boolean) -> Unit,
     onInsertTable: () -> Unit,
     onInsertMindMap: () -> Unit,
+    onOpenList: ((ListKind) -> Unit)? = null,
+    onVoiceMarkdown: ((String) -> Unit)? = null,
+    voiceFolder: String? = null,
+    openVoiceRequest: Int = 0,
+    onOpenVoiceHandled: () -> Unit = {},
     modifier: Modifier = Modifier,
     backdrop: MochiBackdrop? = null,
 ) {
@@ -653,6 +724,7 @@ internal fun EditorBottomToolbar(
     val cs = MochiTheme.colorScheme
     val ts = MochiTheme.textStyles
     val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
     val imeBottom = with(density) { WindowInsets.ime.getBottom(density).toDp() }
     val navBottom = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
     val dockInset = LocalMochiBottomBarInset.current
@@ -660,6 +732,33 @@ internal fun EditorBottomToolbar(
     val bottomInset = maxOf(dockInset, imeBottom, navBottom)
     // 0=段落，1=列表，2=文字，-1=全部收起
     var formatMenu by remember { mutableStateOf(-1) }
+    val voiceSheet = rememberMochiSheetState(
+        detents = listOf(MochiSheetDetent.Large),
+        initial = MochiSheetDetent.Large,
+    )
+    // 桌面小组件的「语音」入口：新笔记页出现后自动展开语音面板（不自动开始录音）。
+    LaunchedEffect(openVoiceRequest) {
+        if (openVoiceRequest > 0) {
+            voiceSheet.show()
+            onOpenVoiceHandled()
+        }
+    }
+    val allAttachItems: ImmutableList<MochiItem> = remember(attachItems, onVoiceMarkdown, onAttachOpenChange) {
+        if (onVoiceMarkdown == null) {
+            attachItems
+        } else {
+            (attachItems + MochiItem(
+                "录音",
+                icon = { tint -> MochiLucideIcon("mic", tint = tint) },
+                onClick = {
+                    focusManager.clearFocus()
+                    onAttachOpenChange(false)
+                    formatMenu = -1
+                    voiceSheet.show()
+                },
+            )).toPersistentList()
+        }
+    }
 
     // 底栏使用真正的 Mochi 液态玻璃；背景来源由 EditorGlassHost 只取底部一条正文提供，
     // 不再整页录制。弹出菜单仍用主题的厚玻璃材质。
@@ -744,53 +843,57 @@ internal fun EditorBottomToolbar(
         ),
     )
 
-    val listItems = persistentListOf(
-        MochiItem(
-            "无序列表",
-            checked = currentBlock == MdBlockStyle.Bullet,
-            icon = { tint -> MochiLucideIcon("list", tint = tint) },
-            onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.Bullet)) },
-        ),
-        MochiItem(
-            "有序列表",
-            checked = currentBlock == MdBlockStyle.Ordered,
-            icon = { tint -> MochiLucideIcon("list-ordered", tint = tint) },
-            onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.Ordered)) },
-        ),
-        MochiItem(
-            "待办",
-            checked = currentBlock == MdBlockStyle.Todo,
-            icon = { tint -> MochiLucideIcon("list-todo", tint = tint) },
-            onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.Todo)) },
-        ),
-    )
-
-    val highlightItems = buildList {
-        MarkdownHighlights.options.forEach { (token, label) ->
-            add(
-                MochiItem(
-                    label,
-                    icon = { tint ->
-                        MochiLucideIcon(
-                            "circle",
-                            size = 14.dp,
-                            style = MochiIconStyle.Filled,
-                            tint = if (token.isEmpty()) tint else MarkdownHighlights.swatch(token, dark),
-                        )
-                    },
-                    onClick = { onChange(applyHighlight(state.value, token)) },
-                ),
-            )
-        }
-        add(
+    val listItems: ImmutableList<MochiItem> = if (onOpenList != null) {
+        persistentListOf(
             MochiItem(
-                "取消高亮",
-                divider = true,
-                icon = { tint -> MochiLucideIcon("remove-formatting", tint = tint) },
-                onClick = { onChange(clearHighlight(state.value)) },
+                "无序列表",
+                icon = { tint -> MochiLucideIcon("list", tint = tint) },
+                onClick = { onOpenList(ListKind.Bullet) },
+            ),
+            MochiItem(
+                "有序列表",
+                icon = { tint -> MochiLucideIcon("list-ordered", tint = tint) },
+                onClick = { onOpenList(ListKind.Ordered) },
+            ),
+            MochiItem(
+                "待办",
+                icon = { tint -> MochiLucideIcon("list-todo", tint = tint) },
+                onClick = { onOpenList(ListKind.Todo) },
+            ),
+            MochiItem(
+                "有序待办",
+                icon = { tint -> MochiLucideIcon("list-todo", tint = tint) },
+                onClick = { onOpenList(ListKind.OrderedTodo) },
             ),
         )
-    }.toPersistentList()
+    } else {
+        buildList {
+            add(
+                MochiItem(
+                    "无序列表",
+                    checked = currentBlock == MdBlockStyle.Bullet,
+                    icon = { tint -> MochiLucideIcon("list", tint = tint) },
+                    onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.Bullet)) },
+                ),
+            )
+            add(
+                MochiItem(
+                    "有序列表",
+                    checked = currentBlock == MdBlockStyle.Ordered,
+                    icon = { tint -> MochiLucideIcon("list-ordered", tint = tint) },
+                    onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.Ordered)) },
+                ),
+            )
+            add(
+                MochiItem(
+                    "待办",
+                    checked = currentBlock == MdBlockStyle.Todo,
+                    icon = { tint -> MochiLucideIcon("list-todo", tint = tint) },
+                    onClick = { onChange(applyBlockStyle(state.value, MdBlockStyle.Todo)) },
+                ),
+            )
+        }.toPersistentList()
+    }
 
     val textItems = persistentListOf(
         MochiItem(
@@ -809,9 +912,26 @@ internal fun EditorBottomToolbar(
             onClick = { onChange(wrapInline(state.value, "~~")) },
         ),
         MochiItem(
+            "下划线",
+            icon = { tint -> MochiLucideIcon("underline", tint = tint) },
+            onClick = { onChange(wrapInline(state.value, "++")) },
+        ),
+        MochiItem(
             "高亮",
             icon = { tint -> MochiLucideIcon("highlighter", tint = tint) },
-            submenu = highlightItems,
+            // 颜色横向排列在一个小面板里，避免竖排菜单占高度、被键盘挡住。
+            panel = { close ->
+                HighlightColorPalette(
+                    onPick = { token ->
+                        onChange(applyHighlight(state.value, token))
+                        close()
+                    },
+                    onClear = {
+                        onChange(clearHighlight(state.value))
+                        close()
+                    },
+                )
+            },
         ),
         MochiItem(
             "行内代码",
@@ -888,7 +1008,7 @@ internal fun EditorBottomToolbar(
                         if (isOpen) formatMenu = -1
                         onAttachOpenChange(isOpen)
                     },
-                    items = attachItems,
+                    items = allAttachItems,
                     onItemClick = {},
                     size = 44.dp,
                     colors = MochiDropdownDefaults.iconDropdownColors(buttonColor = Color.Transparent),
@@ -949,6 +1069,9 @@ internal fun EditorBottomToolbar(
             }
         }
         }
+    }
+    if (onVoiceMarkdown != null) {
+        VoiceNoteSheet(state = voiceSheet, folder = voiceFolder, onInsert = onVoiceMarkdown)
     }
 }
 
@@ -1212,6 +1335,95 @@ internal fun insertSnippet(tf: TextFieldValue, snippet: String): TextFieldValue 
     return TextFieldValue(t, TextRange(cursor))
 }
 
+/** 正文自定义文本工具栏：用 Mochi 的横向胶囊菜单替换系统 ActionMode。 */
+@Stable
+private class BodyTextToolbar(
+    private val view: View,
+    private val bodyState: TextFieldUndoRedo,
+) : TextToolbar {
+    private val windowLoc = IntArray(2)
+
+    var visible by mutableStateOf(false)
+        private set
+    var anchorBoundsInWindow by mutableStateOf(Rect.Zero)
+        private set
+    var items by mutableStateOf<ImmutableList<MochiEditMenuItem>>(persistentListOf())
+        private set
+
+    override val status: TextToolbarStatus
+        get() = if (visible) TextToolbarStatus.Shown else TextToolbarStatus.Hidden
+
+    override fun showMenu(
+        rect: Rect,
+        onCopyRequested: (() -> Unit)?,
+        onPasteRequested: (() -> Unit)?,
+        onCutRequested: (() -> Unit)?,
+        onSelectAllRequested: (() -> Unit)?,
+    ) {
+        showMenu(
+            rect = rect,
+            onCopyRequested = onCopyRequested,
+            onPasteRequested = onPasteRequested,
+            onCutRequested = onCutRequested,
+            onSelectAllRequested = onSelectAllRequested,
+            onAutofillRequested = null,
+        )
+    }
+
+    override fun showMenu(
+        rect: Rect,
+        onCopyRequested: (() -> Unit)?,
+        onPasteRequested: (() -> Unit)?,
+        onCutRequested: (() -> Unit)?,
+        onSelectAllRequested: (() -> Unit)?,
+        onAutofillRequested: (() -> Unit)?,
+    ) {
+        val hasSelection = bodyState.value.selection.min != bodyState.value.selection.max
+        val built = buildList {
+            // 长按主操作先放文字效果；剪贴板操作仍在同一横排里。
+            if (hasSelection) {
+                add(
+                    MochiEditMenuItem("下划线") {
+                        bodyState.record(wrapInline(bodyState.value, "++"))
+                        hide()
+                    },
+                )
+                add(
+                    MochiEditMenuItem("高亮") {
+                        bodyState.record(applyHighlight(bodyState.value, ""))
+                        hide()
+                    },
+                )
+            }
+            if (onCopyRequested != null) {
+                add(MochiEditMenuItem("复制") { onCopyRequested(); hide() })
+            }
+            if (onPasteRequested != null) {
+                add(MochiEditMenuItem("粘贴") { onPasteRequested(); hide() })
+            }
+            if (onCutRequested != null) {
+                add(MochiEditMenuItem("剪切") { onCutRequested(); hide() })
+            }
+            if (onSelectAllRequested != null) {
+                add(MochiEditMenuItem("全选") { onSelectAllRequested(); hide() })
+            }
+        }.toImmutableList()
+
+        if (built.isEmpty()) {
+            hide()
+            return
+        }
+        view.getLocationInWindow(windowLoc)
+        anchorBoundsInWindow = rect.translate(Offset(windowLoc[0].toFloat(), windowLoc[1].toFloat()))
+        items = built
+        visible = true
+    }
+
+    override fun hide() {
+        visible = false
+    }
+}
+
 /** 编辑模式的正文输入框：独立成组，正文变化只重组这一块，不拖累标题、工具栏和顶栏。 */
 @Composable
 internal fun EditorBodyField(
@@ -1236,23 +1448,47 @@ internal fun EditorBodyField(
         withFrameNanos { }
         requester.bringIntoView(layout.getCursorRect(offset))
     }
-    BasicTextField(
-        value = value,
-        onValueChange = { bodyState.record(it) },
-        textStyle = bodyStyle,
-        cursorBrush = cursorBrush,
-        modifier = modifier
-            .bringIntoViewRequester(requester)
-            .onFocusChanged { focused = it.isFocused },
-        onTextLayout = { textLayout = it },
-        decorationBox = { inner ->
-            Box {
-                if (value.text.isEmpty()) {
-                    Text(placeholder, style = bodyStyle, color = placeholderColor)
+    val view = LocalView.current
+    val toolbar = remember(view, bodyState) { BodyTextToolbar(view, bodyState) }
+    DisposableEffect(toolbar) {
+        onDispose { toolbar.hide() }
+    }
+    CompositionLocalProvider(LocalTextToolbar provides toolbar) {
+        BasicTextField(
+            value = value,
+            onValueChange = { bodyState.record(it) },
+            textStyle = bodyStyle,
+            cursorBrush = cursorBrush,
+            modifier = modifier
+                .bringIntoViewRequester(requester)
+                .onFocusChanged { focused = it.isFocused }
+                .pointerInput(toolbar.visible) {
+                    if (toolbar.visible) {
+                        awaitEachGesture {
+                            // 菜单打开时，任何一次按下都直接收起菜单（不消费，点击仍可移动光标/取消选择）
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            toolbar.hide()
+                        }
+                    }
+                },
+            onTextLayout = { textLayout = it },
+            decorationBox = { inner ->
+                Box {
+                    if (value.text.isEmpty()) {
+                        Text(placeholder, style = bodyStyle, color = placeholderColor)
+                    }
+                    inner()
                 }
-                inner()
-            }
-        },
+            },
+        )
+    }
+    MochiEditMenu(
+        visible = toolbar.visible,
+        onDismissRequest = { toolbar.hide() },
+        anchorBoundsInWindow = toolbar.anchorBoundsInWindow,
+        items = toolbar.items,
+        dismissOnOutsideTap = false,
+        dismissOnBack = true,
     )
 }
 @Composable
@@ -1266,6 +1502,7 @@ fun EditorScreen(
     onOpenNote: (EditorTarget) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
 
     if (target == null) {
         LaunchedEffect(Unit) { nav.pop() }
@@ -1300,6 +1537,7 @@ fun EditorScreen(
     val tocSheetState = rememberMochiSheetState()
     val proofSheetState = rememberMochiSheetState()
     val relatedSheetState = rememberMochiSheetState()
+    var taskDialog by remember { mutableStateOf<TaskDialogState?>(null) }
     val readerListState = rememberLazyListState()
     // 设定校对：先本地规则扫一遍（不联网），供「更多」菜单右侧直接显示冲突数量
     val proofAllOthers by produceState(emptyList<ProofDoc>(), currentUri, notesRefresh.value) {
@@ -1330,6 +1568,8 @@ fun EditorScreen(
     // 添加思维导图：打开可视化编辑器，编辑完再插回正文，不用先保存再看
     var mindMapComposer by remember { mutableStateOf(false) }
     var mindMapDraft by remember { mutableStateOf("# 主题\n- 分支一\n- 分支二") }
+    // 列表编辑器：点「列表」分类里的任意类型进入，完成把 Markdown 列表写回正文
+    var listComposerKind by remember { mutableStateOf<ListKind?>(null) }
     // 添加 / 编辑表格：先选行列数，再进可视化编辑器，完成插回标准 Markdown 表格
     var tableComposer by remember { mutableStateOf(false) }
     var tableDraft by remember { mutableStateOf(defaultTableMarkdown()) }
@@ -1580,6 +1820,162 @@ fun EditorScreen(
         return ok
     }
 
+    val widgetSaveToken = remember { Any() }
+    SideEffect { WidgetRequestState.leaveSave = widgetSaveToken to { save() } }
+    DisposableEffect(widgetSaveToken) {
+        onDispose {
+            if (WidgetRequestState.leaveSave?.first === widgetSaveToken) {
+                WidgetRequestState.leaveSave = null
+            }
+        }
+    }
+
+    fun applyTaskMarkdown(newMd: String?, message: String, ai: Boolean, cursorOffset: Int? = null) {
+        if (newMd == null) {
+            toast.show("找不到这条待办，可能已经被修改")
+            return
+        }
+        val before = bodyState.value.text
+        val cursor = cursorOffset?.coerceIn(0, newMd.length) ?: newMd.length
+        bodyState.record(TextFieldValue(newMd, TextRange(cursor)))
+        if (save()) {
+            if (ai) {
+                val uri = currentUri
+                if (uri != null) {
+                    AiChangeStore.recordNoteEdit(
+                        context,
+                        "AI 拆解子待办",
+                        uri,
+                        title.orEmpty(),
+                        target.folder.orEmpty(),
+                        before,
+                    )
+                }
+            }
+            toast.show(message, subtitle = if (ai) "可在 AI 改动记录里撤销" else null)
+        }
+    }
+
+    fun handleVoiceAction(action: VoiceNoteAction, relPath: String) {
+        when (action) {
+            VoiceNoteAction.ORGANIZE_NOTES,
+            VoiceNoteAction.EXTRACT_TODOS,
+            VoiceNoteAction.GENERATE_SUMMARY -> {
+                val meta = VoiceNoteStore.read(context, relPath)
+                if (meta == null || meta.transcript.isBlank()) {
+                    toast.show("找不到这段录音的字幕")
+                    return
+                }
+                val transcript = meta.transcript
+                val kind = when (action) {
+                    VoiceNoteAction.ORGANIZE_NOTES -> VoiceOrganizeKind.NOTES
+                    VoiceNoteAction.EXTRACT_TODOS -> VoiceOrganizeKind.TODOS
+                    else -> VoiceOrganizeKind.SUMMARY
+                }
+                toast.show("AI 整理中…")
+                editorScope.launch {
+                    VoiceOrganizer.organize(context, transcript, kind).fold(
+                        onSuccess = { aiText ->
+                            val updated = VoiceNoteMarkdown.insertAfterAudio(
+                                bodyState.value.text,
+                                relPath,
+                                VoiceNoteStore.aiBlock(aiText),
+                            )
+                            if (updated == null) {
+                                toast.show("找不到这段录音")
+                            } else {
+                                val before = bodyState.value.text
+                                bodyState.record(TextFieldValue(updated, TextRange(updated.length)))
+                                if (save()) {
+                                    val uri = currentUri
+                                    if (uri != null) {
+                                        AiChangeStore.recordNoteEdit(
+                                            context,
+                                            "AI 整理语音笔记",
+                                            uri,
+                                            title.orEmpty(),
+                                            target.folder.orEmpty(),
+                                            before,
+                                        )
+                                    }
+                                    toast.show("已插入 AI 整理", subtitle = "可在 AI 改动记录里撤销")
+                                }
+                            }
+                        },
+                        onFailure = { e ->
+                            toast.show(e.message?.takeIf { it.isNotBlank() } ?: "AI 整理失败")
+                        },
+                    )
+                }
+            }
+
+            VoiceNoteAction.DELETE_KEEP_CAPTIONS -> {
+                val meta = VoiceNoteStore.read(context, relPath)
+                val captions = meta?.let { VoiceNoteStore.captionsText(it) }.orEmpty()
+                if (captions.isBlank()) {
+                    toast.show("找不到这段录音的字幕，未删除")
+                    return
+                }
+                val updated = VoiceNoteMarkdown.replaceAudioWithCaptions(
+                    bodyState.value.text,
+                    relPath,
+                    captions,
+                )
+                if (updated == null) {
+                    toast.show("找不到这段录音")
+                    return
+                }
+                bodyState.record(TextFieldValue(updated, TextRange(updated.length)))
+                if (save()) {
+                    VoiceNoteStore.deleteFiles(context, relPath)
+                    toast.show("音频已删除，字幕已保留")
+                }
+            }
+
+            VoiceNoteAction.DELETE_ALL -> {
+                val updated = VoiceNoteMarkdown.removeAudio(bodyState.value.text, relPath)
+                if (updated == null) {
+                    toast.show("找不到这段录音")
+                    return
+                }
+                bodyState.record(TextFieldValue(updated, TextRange(updated.length)))
+                if (save()) {
+                    VoiceNoteStore.deleteFiles(context, relPath)
+                    toast.show("音频和字幕已删除")
+                }
+            }
+        }
+    }
+
+    // 阅读模式「更多」：把剪贴板内容粘贴到文末（不改编辑模式，避免为了粘贴又切走）。
+    val readingMoreItems = remember(moreItems) {
+        buildList {
+            add(
+                MochiItem(
+                    "粘贴到文末",
+                    icon = { tint -> MochiLucideIcon("clipboard-paste", tint = tint) },
+                    onClick = {
+                        val text = clipboard.getText()?.text
+                        if (text.isNullOrBlank()) {
+                            toast.show("剪贴板里没有文字")
+                        } else {
+                            val current = bodyState.value.text
+                            val separator = when {
+                                current.isBlank() || current.endsWith("\n\n") -> ""
+                                current.endsWith("\n") -> "\n"
+                                else -> "\n\n"
+                            }
+                            val next = current + separator + text.trimEnd() + "\n"
+                            bodyState.record(TextFieldValue(next, TextRange(next.length)))
+                            if (save()) toast.show("已粘贴到文末")
+                        }
+                    },
+                ),
+            )
+            addAll(moreItems)
+        }.toPersistentList()
+    }
+
     // 内容铺满全屏、顶栏浮在上面：设置页同款标题脚手架提供透明顶栏 + 滚动渐变模糊
     GlassPage {
         Box(Modifier.fillMaxSize()) {
@@ -1600,12 +1996,12 @@ fun EditorScreen(
                         )
                     },
                     actions = {
-                        if (moreItems.isNotEmpty()) {
-                            // 阅读模式的「更多」：目录 / 字体 / 设定校对 / 相关笔记 / 字数统计 / 问 AI / 删除
+                        if (readingMoreItems.isNotEmpty()) {
+                            // 阅读模式的「更多」：粘贴到文末 / 目录 / 字体 / 设定校对 / 相关笔记 / 字数统计 / 问 AI / 删除
                             MochiIconDropdown(
                                 expanded = moreOpen,
                                 onExpandedChange = { moreOpen = it },
-                                items = moreItems,
+                                items = readingMoreItems,
                                 onItemClick = {},
                                 size = MochiButtonDefaults.BarItemSize,
                                 barGlass = true,
@@ -1627,12 +2023,33 @@ fun EditorScreen(
                     MarkdownReaderItems(
                         blocks = blocks,
                         highlight = highlight,
+                        selectable = true,
                         onTaskToggle = { line ->
                             val next = toggleTaskLine(bodyState.value, line)
                             if (next != null) {
                                 bodyState.record(next)
                                 save()
                             }
+                        },
+                        onTaskMenu = { line ->
+                            buildTaskMenuItems(
+                                markdown = bodyState.value.text,
+                                sourceLine = line,
+                                onAddChild = { taskDialog = TaskDialogState.AddChild(it) },
+                                onMove = { source, target ->
+                                    applyTaskMarkdown(
+                                        SubtaskMarkdown.moveTask(bodyState.value.text, source, target),
+                                        if (target == null) "已提升为顶层待办" else "已移动待办",
+                                        false,
+                                    )
+                                },
+                                onAi = { taskDialog = TaskDialogState.AiBreakdown(it) },
+                                onDelete = { taskDialog = TaskDialogState.Delete(it) },
+                                onCopy = { task ->
+                                    clipboard.setText(AnnotatedString(task.text))
+                                    toast.show("已复制待办文字")
+                                },
+                            )
                         },
                         topTitle = {
                             HighlightedText(
@@ -1662,6 +2079,9 @@ fun EditorScreen(
                             tableEditingSource = source
                             tableDraft = source
                             tableComposer = true
+                        },
+                        onVoiceAction = { action, relPath ->
+                            handleVoiceAction(action, relPath)
                         },
                         bottomContent = {
                             RelatedNotesSection(related) { r ->
@@ -1777,6 +2197,29 @@ fun EditorScreen(
                             mindMapDraft = "# 主题\n- 分支一\n- 分支二"
                             mindMapComposer = true
                         },
+                        onOpenList = { kind -> listComposerKind = kind },
+                        voiceFolder = target.folder,
+                        onVoiceMarkdown = { markdown ->
+                            val before = bodyState.value.text
+                            bodyState.record(insertSnippet(bodyState.value, markdown))
+                            if (markdown.contains("**AI 整理**")) {
+                                val uri = currentUri
+                                if (uri != null) {
+                                    AiChangeStore.recordNoteEdit(
+                                        context,
+                                        "AI 整理语音笔记",
+                                        uri,
+                                        title.orEmpty(),
+                                        target.folder.orEmpty(),
+                                        before,
+                                    )
+                                }
+                                toast.show("已插入 AI 整理", subtitle = "可在 AI 改动记录里撤销")
+                            }
+                            if (markdown.lineSequence().any { VOICE_LINK_LINE.matchEntire(it.trim()) != null }) {
+                                preview = true
+                            }
+                        },
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )                    }
                 },
@@ -1877,6 +2320,21 @@ fun EditorScreen(
                 )
             }
         }
+
+        // 列表可视化编辑器：在这里创建 / 编辑列表项，完成把 Markdown 列表写回正文
+        listComposerKind?.let { kind ->
+            ListComposer(
+                kind = kind,
+                onCancel = { listComposerKind = null },
+                onDone = { markdown ->
+                    val snippet = markdown.trim()
+                    if (snippet.isNotBlank()) {
+                        bodyState.record(insertSnippet(bodyState.value, snippet))
+                    }
+                    listComposerKind = null
+                },
+            )
+        }
     }
 
     // 插入表格前先选行数和列数
@@ -1927,9 +2385,18 @@ fun EditorScreen(
             markdown = { bodyState.value.text },
             toast = toast,
             onSaveToc = { items ->
-                val newMd = saveTocToMarkdown(bodyState.value.text, items)
+                val before = bodyState.value.text
+                val newMd = saveTocToMarkdown(before, items)
                 val uri = currentUri
                 if (uri != null && NoteRepository.write(context, uri, newMd)) {
+                    AiChangeStore.recordNoteEdit(
+                        context,
+                        "AI 优化目录",
+                        uri,
+                        title.orEmpty(),
+                        target.folder.orEmpty(),
+                        before,
+                    )
                     bodyState.record(TextFieldValue(newMd))
                     baseBody = newMd
                     true
@@ -1949,8 +2416,17 @@ fun EditorScreen(
             allOthers = proofAllOthers,
             toast = toast,
             onApplyCurrent = { newMd ->
+                val before = bodyState.value.text
                 val uri = currentUri
                 if (uri != null && NoteRepository.write(context, uri, newMd)) {
+                    AiChangeStore.recordNoteEdit(
+                        context,
+                        "设定校对",
+                        uri,
+                        title.orEmpty(),
+                        target.folder.orEmpty(),
+                        before,
+                    )
                     bodyState.record(TextFieldValue(newMd))
                     baseBody = newMd
                     true
@@ -1969,6 +2445,15 @@ fun EditorScreen(
             },
         )
     }
+
+    TaskMenuDialogs(
+        dialog = taskDialog,
+        markdown = { bodyState.value.text },
+        noteTitle = title,
+        toast = toast,
+        onDismiss = { taskDialog = null },
+        onChange = { newMd, message, ai, cursor -> applyTaskMarkdown(newMd, message, ai, cursor) },
+    )
 
     // 阅读模式「更多 → 字数统计」：点一下看这篇文章的详细数字
     if (showWordCount) {

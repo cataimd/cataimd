@@ -278,8 +278,13 @@ object AiClient {
     }
 }
 
-/** 送进模型的笔记：名称 + 分类 + 正文。 */
-data class AiNote(val title: String, val folder: String, val content: String)
+/** 送进模型的笔记：名称 + 分类 + 正文 + 来源 URI（用于回答里的可点击引用）。 */
+data class AiNote(
+    val title: String,
+    val folder: String,
+    val content: String,
+    val uri: String = "",
+)
 
 /** 聊天图片：从相册选图 → 压缩成最长边 1280 的 JPEG 存进应用私有目录，发送时再转 base64。 */
 object ChatImages {
@@ -406,13 +411,15 @@ data class WebResult(val title: String, val url: String, val snippet: String)
 
 /** 明确的联网指令词。 */
 private val WEB_TRIGGERS = listOf(
-    "联网搜索", "联网搜", "联网查",
+    "联网搜索", "联网搜", "联网查", "联网回答",
     "上网搜", "上网查",
     "网上搜", "网上查", "网络上搜",
     "在线搜索", "在线搜",
     "网络搜索",
-    "搜索一下", "搜一下",
+    "搜索一下", "搜一下", "搜搜",
     "帮我搜", "帮我搜索",
+    "帮我查一下", "帮我查一查", "帮我查查", "帮我查",
+    "查一下", "查一查", "查查",
     "百度一下", "谷歌一下",
 )
 
@@ -420,22 +427,80 @@ private val WEB_TRIGGERS = listOf(
 private val WEB_SIGNALS = listOf(
     "各国", "其他国家", "别的国家", "世界上", "现实中", "现实世界",
     "新闻", "最新消息", "国际上", "真实世界", "外国", "国外", "全世界",
+    "天气", "气温", "股价", "汇率", "比分", "赛程", "路况", "限行", "上映", "票价", "发布会", "实时",
 )
 
 fun wantsWebSearch(q: String): Boolean =
     WEB_TRIGGERS.any { q.contains(it) } || WEB_SIGNALS.any { q.contains(it) }
 
+private val AUTO_WEB_CHAT_ONLY = setOf(
+    "你好", "你好吗", "您好", "嗨", "hi", "hello", "在吗", "在干嘛", "吃了吗", "睡了吗",
+    "谢谢", "多谢", "谢了", "早上好", "下午好", "晚上好", "晚安", "再见", "拜拜", "好的", "嗯", "哈哈",
+    "你是谁", "你叫什么", "你能做什么", "你可以做什么", "你会什么",
+)
+
+private val AUTO_WEB_NO_SEARCH_HINTS = listOf(
+    "帮我写", "写一篇", "写一首", "写个", "写一段", "生成", "续写", "改写", "润色", "翻译",
+    "总结", "列个", "列一个", "起名", "取个名", "取个名字", "做个计划", "帮我整理", "整理一下",
+)
+
+private val AUTO_WEB_STOP_WORDS = listOf(
+    "什么时候", "什么", "怎么样", "怎么", "为什么", "如何", "多少", "几点", "几号", "哪个", "哪里", "哪些",
+    "请问", "帮我", "告诉我", "一下", "可以", "能否", "是否", "有没有", "是不是", "知道", "介绍", "解释",
+    "一个", "这个", "那个", "哪种", "何时", "何地", "为何", "到底",
+    "她", "他", "它", "我", "你", "们", "这", "那", "的", "了", "吗", "呢", "啊", "呀", "吧",
+    "是", "在", "有", "和", "与", "及", "就", "也", "都", "很", "最", "还", "给", "请", "能", "会", "要", "想", "说", "问",
+)
+
+/**
+ * 默认的“自动联网”判断：明确说搜/查、问现实世界或最新信息时直接搜；
+ * 否则看问题内容在设定文档（当前授权笔记 + 中转站）里的覆盖程度，
+ * 覆盖不足就自动联网。附件和纯聊天/写作请求不会自动搜。
+ */
+internal fun shouldAutoWebSearch(
+    query: String,
+    notes: List<AiNote>,
+    inbox: List<AiNote>,
+    hasAttachments: Boolean,
+): Boolean {
+    val q = query.trim()
+    if (q.isBlank()) return false
+    if (wantsWebSearch(q)) return true
+    if (hasAttachments) return false
+    val normalized = q.trim { !it.isLetterOrDigit() }.lowercase()
+    if (normalized in AUTO_WEB_CHAT_ONLY) return false
+    if (AUTO_WEB_NO_SEARCH_HINTS.any { q.contains(it) }) return false
+
+    var cleaned = q.lowercase()
+    AUTO_WEB_STOP_WORDS.sortedByDescending { it.length }.forEach { cleaned = cleaned.replace(it, "") }
+    cleaned = cleaned.filter { it.isLetterOrDigit() }
+    if (cleaned.length < 2) return false
+
+    val corpus = buildString {
+        notes.forEach { append(it.title).append('\n').append(it.content).append('\n') }
+        inbox.forEach { append(it.title).append('\n').append(it.content).append('\n') }
+    }
+    if (corpus.isBlank()) return true
+
+    val grams = cleaned.windowed(2).distinct()
+    if (grams.isEmpty()) return false
+    val lowerCorpus = corpus.lowercase()
+    val hit = grams.count { lowerCorpus.contains(it) }
+    return hit.toDouble() / grams.size < 0.30
+}
+
 /**
  * 取出联网搜索的搜索词：把「帮我搜 / 搜索一下」这类指令词和口语填充去掉，
  * 剩下尽量原样的问题主体交给搜索引擎，避免把「我 / 帮我」这些字当成关键词。
  */
-fun extractWebQuery(q: String): String? {
-    if (!wantsWebSearch(q)) return null
+fun extractWebQuery(q: String, force: Boolean = false): String? {
+    if (!force && !wantsWebSearch(q)) return null
     var rest = q
-    WEB_TRIGGERS.forEach { rest = rest.replace(it, " ") }
+    WEB_TRIGGERS.sortedByDescending { it.length }.forEach { rest = rest.replace(it, " ") }
     listOf(
         "帮我", "给我", "请你", "麻烦你", "麻烦", "能不能", "可以帮我",
-        "帮我搜", "帮我查", "一下", "请问", "我想问", "我的意思是", "我是说",
+        "帮我搜", "帮我查", "查一下", "查一查", "查查", "一下",
+        "请问", "我想问", "我的意思是", "我是说",
     ).forEach { rest = rest.replace(it, " ") }
     rest = rest
         .replace(Regex("[，。！？、：；‘’“”\"'（）()\\[\\]【】《》]+"), " ")
