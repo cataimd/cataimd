@@ -41,12 +41,11 @@ import ui.feice.mochi.navigation.MochiTitleBar
 import ui.feice.mochi.theme.MochiDefaults
 import ui.feice.mochi.theme.MochiTheme
 
-/** 列表编辑器支持的四种类型。 */
+/** 列表编辑器支持的三种类型。 */
 internal enum class ListKind(val label: String) {
     Bullet("无序列表"),
     Ordered("有序列表"),
     Todo("待办"),
-    OrderedTodo("有序待办"),
 }
 
 private data class ItemDraft(val indent: Int, val text: String, val checked: Boolean)
@@ -58,7 +57,6 @@ private fun serializeList(kind: ListKind, items: List<ItemDraft>): String {
             ListKind.Bullet -> "$indent- ${item.text}"
             ListKind.Ordered -> "${indent}1. ${item.text}"
             ListKind.Todo -> "$indent- ${if (item.checked) "[x]" else "[ ]"} ${item.text}"
-            ListKind.OrderedTodo -> "${indent}1. ${if (item.checked) "[x]" else "[ ]"} ${item.text}"
         }
     }
 }
@@ -170,26 +168,11 @@ private fun ListItemRow(
             .padding(start = (item.indent * 22).dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 行首标记：无序是圆点，有序是编号，待办是 Mochi 勾选圈，有序待办是编号 + 勾选圈
+        // 行首标记：无序是圆点，有序是编号，待办是 Mochi 勾选圈
         when (kind) {
             ListKind.Bullet -> MarkerText("•")
             ListKind.Ordered -> MarkerText("${index + 1}.")
             ListKind.Todo -> Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) {
-                MochiCheckbox(
-                    checked = item.checked,
-                    onCheckedChange = { onToggle() },
-                    modifier = Modifier.size(22.dp),
-                    colors = taskColors,
-                )
-            }
-            ListKind.OrderedTodo -> Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "${index + 1}.",
-                    style = ts.footnote.copy(textAlign = TextAlign.Center),
-                    color = cs.onSurfaceVariant,
-                    modifier = Modifier.width(20.dp),
-                )
-                Spacer(Modifier.width(4.dp))
                 MochiCheckbox(
                     checked = item.checked,
                     onCheckedChange = { onToggle() },

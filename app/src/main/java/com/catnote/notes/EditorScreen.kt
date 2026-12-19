@@ -860,11 +860,6 @@ internal fun EditorBottomToolbar(
                 icon = { tint -> MochiLucideIcon("list-todo", tint = tint) },
                 onClick = { onOpenList(ListKind.Todo) },
             ),
-            MochiItem(
-                "有序待办",
-                icon = { tint -> MochiLucideIcon("list-checks", tint = tint) },
-                onClick = { onOpenList(ListKind.OrderedTodo) },
-            ),
         )
     } else {
         buildList {
