@@ -124,6 +124,8 @@ fun InboxEditorScreen(
     var tableComposer by remember { mutableStateOf(false) }
     var tableDraft by remember { mutableStateOf(defaultTableMarkdown()) }
     var showTableSizePicker by remember { mutableStateOf(false) }
+    // 列表可视化编辑器：点「列表」里的任意类型进入，完成把 Markdown 列表写回正文
+    var listComposerKind by remember { mutableStateOf<ListKind?>(null) }
     var showCategoryPicker by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var moreOpen by remember { mutableStateOf(false) }
@@ -521,6 +523,7 @@ fun InboxEditorScreen(
                     mindMapDraft = "# 主题\n- 分支一\n- 分支二"
                     mindMapComposer = true
                 },
+                onOpenList = { kind -> listComposerKind = kind },
                 voiceFolder = item.category,
                 onVoiceMarkdown = { markdown ->
                     val before = bodyState.value.text
@@ -610,6 +613,21 @@ fun InboxEditorScreen(
                     onChange = { tableDraft = it },
                 )
             }
+        }
+
+        // 列表可视化编辑器：在这里创建 / 编辑列表项，完成把 Markdown 列表写回正文
+        listComposerKind?.let { kind ->
+            ListComposer(
+                kind = kind,
+                onCancel = { listComposerKind = null },
+                onDone = { markdown ->
+                    val snippet = markdown.trim()
+                    if (snippet.isNotBlank()) {
+                        bodyState.record(insertSnippet(bodyState.value, snippet))
+                    }
+                    listComposerKind = null
+                },
+            )
         }
     }
 

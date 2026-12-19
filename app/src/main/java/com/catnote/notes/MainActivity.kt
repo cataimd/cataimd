@@ -42,7 +42,9 @@ class MainActivity : ComponentActivity() {
             android.widget.Toast.makeText(this, "没有读取到这个文件的内容", android.widget.Toast.LENGTH_LONG).show()
         }
         setContent {
-            CatNoteApp(sharedDoc) { sharedDoc = null }
+            CatNoteLaunchHost {
+                CatNoteApp(sharedDoc) { sharedDoc = null }
+            }
         }
         // 等界面起来后再检查上次是否崩过，避免弹窗抢在首帧前
         window.decorView.post { showLastCrashIfAny() }
@@ -60,7 +62,9 @@ class MainActivity : ComponentActivity() {
             return
         }
         setContent {
-            CatNoteApp(doc) { sharedDoc = null }
+            CatNoteLaunchHost {
+                CatNoteApp(doc) { sharedDoc = null }
+            }
         }
     }
 

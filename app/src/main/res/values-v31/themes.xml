@@ -2,9 +2,8 @@
     <style name="Theme.CatNote" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/catnote_window_background</item>
         <item name="android:windowSplashScreenBackground">@color/catnote_window_background</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_spinner</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_blank</item>
         <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
-        <item name="android:windowSplashScreenAnimationDuration">1000</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
