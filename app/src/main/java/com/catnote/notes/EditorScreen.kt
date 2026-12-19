@@ -862,7 +862,7 @@ internal fun EditorBottomToolbar(
             ),
             MochiItem(
                 "有序待办",
-                icon = { tint -> MochiLucideIcon("list-todo", tint = tint) },
+                icon = { tint -> MochiLucideIcon("list-checks", tint = tint) },
                 onClick = { onOpenList(ListKind.OrderedTodo) },
             ),
         )
