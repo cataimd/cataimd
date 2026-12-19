@@ -580,77 +580,6 @@ private fun insertLink(tf: TextFieldValue): TextFieldValue {
     return TextFieldValue(t, TextRange(urlStart, urlStart + 8))
 }
 
-/**
- * 编辑区底部工具栏：一条可以左右滑动的透明按钮排，最前可加附件，右端可放字数。
- *
- * 横向拖动在 Initial 阶段接管，避免被外层容器抢走手势；轻点不触发拖动，按钮点击不受影响。
- * 主编辑器本轮改成三个独立玻璃控件（+ / 字号 / 字数），此函数保留 leading/trailing 以兼容
- * 中转站编辑页和新笔记页；主编辑器调用时不传 leading/trailing。
- */
-@Composable
-internal fun FormatToolbar(
-    state: TextFieldUndoRedo,
-    modifier: Modifier = Modifier,
-    leading: (@Composable () -> Unit)? = null,
-    trailing: (@Composable () -> Unit)? = null,
-) {
-    // 不在这里读 state.value：正文每敲一个字都变化，若在这里读会拖累整个工具栏重组。
-    // 各按钮只在被点中的那一刻取最新正文（事件回调里读，不参与重组）。
-    val onChange = state::record
-    val scrollState = remember { ScrollState(0) }
-    // 按钮透明：直接浮在正文上，不垫白/灰底板
-    val scheme = MochiTheme.colorScheme
-    val colors = remember(scheme) {
-        MochiButtonColors(
-            container = Color.Transparent,
-            content = scheme.onSurface,
-            outline = Color.Transparent,
-            pressedContainer = Color.Transparent,
-            glow = Color.Transparent,
-            disabledContainer = Color.Transparent,
-            disabledContent = scheme.onSurface.copy(alpha = 0.38f),
-        )
-    }
-    Row(
-        modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (leading != null) {
-            leading()
-            Spacer(Modifier.width(8.dp))
-        }
-        Box(Modifier.weight(1f)) {
-            Row(
-                Modifier
-                    // 手写横向拖动：在 Initial（最先）阶段处理，父容器抢不走手势
-                    .horizontalScroll(scrollState)
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MochiBarGroup(colors = colors) {
-                    FormatToolButton("letter-b", "粗体", "bold") { onChange(wrapInline(state.value, "**")) }
-                    FormatToolButton("italic", "斜体", "italic") { onChange(wrapInline(state.value, "*")) }
-                    FormatToolButton("strikethrough", "删除线", "strike") { onChange(wrapInline(state.value, "~~")) }
-                    FormatToolButton("heading-1", "标题1", "h1") { onChange(setHeading(state.value, 1)) }
-                    FormatToolButton("heading-2", "标题2", "h2") { onChange(setHeading(state.value, 2)) }
-                    FormatToolButton("heading-3", "标题3", "h3") { onChange(setHeading(state.value, 3)) }
-                    FormatToolButton("list", "列表", "list") { onChange(toggleLinePrefix(state.value, "- ")) }
-                    FormatToolButton("list-todo", "待办", "todo") { onChange(toggleLinePrefix(state.value, "- [ ] ")) }
-                    FormatToolButton("text-quote", "引用", "quote") { onChange(toggleLinePrefix(state.value, "> ")) }
-                    FormatToolButton("code-xml", "代码", "code") { onChange(wrapInline(state.value, "`")) }
-                    FormatToolButton("link", "链接", "link") { onChange(insertLink(state.value)) }
-                }
-            }
-        }
-        if (trailing != null) {
-            Spacer(Modifier.width(10.dp))
-            trailing()
-        }
-    }
-}
-
 /** 高亮颜色横向面板：一排色点 + 短标签，最后一个用于取消高亮。 */
 @Composable
 private fun HighlightColorPalette(
@@ -1293,26 +1222,6 @@ private fun FontSizePicker(
             color = MochiTheme.colorScheme.onSurface,
             modifier = Modifier.align(Alignment.CenterHorizontally),
         )
-    }
-}
-
-/** 工具栏格式按钮：组件库图标 + 中文标签，横向滚动胶囊里的每一项。 */
-@Composable
-private fun RowScope.FormatToolButton(
-    icon: String,
-    label: String,
-    contentKey: String,
-    onClick: () -> Unit,
-) {
-    val tint = MochiTheme.colorScheme.onSurface
-    MochiBarGroupItem(onClick = onClick, contentKey = contentKey) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            MochiLucideIcon(icon, size = 16.dp, tint = tint)
-            Text(label, style = MochiTheme.textStyles.labelSmall, color = tint)
-        }
     }
 }
 

@@ -446,7 +446,7 @@ fun NotesTab(
                     all.map { AiNote(it.title, it.folder, NoteSearch.text(context, it.uri)) },
                 )
             }
-            val system = "你是 CatNote 的本地笔记助手。用户用关键词搜索笔记，请基于提供的全部笔记内容找到相关信息并做总结。只输出一个 JSON 对象，不要输出解释、Markdown 代码块或多余文字，格式为：{\"summary\":\"用简体中文写的总结，300字内\",\"notes\":[\"相关笔记标题1\",\"相关笔记标题2\"]}。没有相关笔记时 notes 用空数组 []。"
+            val system = "你是 cataimd 的本地笔记助手。用户用关键词搜索笔记，请基于提供的全部笔记内容找到相关信息并做总结。只输出一个 JSON 对象，不要输出解释、Markdown 代码块或多余文字，格式为：{\"summary\":\"用简体中文写的总结，300字内\",\"notes\":[\"相关笔记标题1\",\"相关笔记标题2\"]}。没有相关笔记时 notes 用空数组 []。"
             val user = if (ctx.isBlank()) {
                 "（当前没有任何笔记内容）\n用户搜索的关键词：$q"
             } else {

@@ -1,7 +1,7 @@
 package com.catnote.notes
 
 /**
- * 关于页：从设置里的「CatNote」点进来。
+ * 关于页：从设置里的「cataimd」点进来。
  * 上半部分是应用介绍文字和作者联系方式，下面贴作者的赞赏码图片。
  */
 
@@ -43,13 +43,13 @@ fun AboutScreen(nav: MochiNavigator) {
         ) {
             Spacer(Modifier.height(32.dp))
             Text(
-                "catnote",
+                "cataimd",
                 style = MochiTheme.textStyles.headlineMedium,
                 color = MochiTheme.colorScheme.onSurface,
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "本地离线笔记",
+                "本地离线笔记 · v1.0",
                 style = MochiTheme.textStyles.subhead,
                 color = MochiTheme.colorScheme.onSurfaceVariant,
             )

@@ -70,7 +70,7 @@ private val onboardingPages = listOf(
     OnboardingPage(
         icon = "layout-grid",
         title = "实时动态和桌面小组件",
-        body = "录音通知里能看到实时音量条并直接停止。Android 16/17 的实时动态/流体云如果没出现，请到系统设置允许 CatNote；桌面 2×2 小组件可以快速记笔记、待办或语音。",
+        body = "录音通知里能看到实时音量条并直接停止。Android 16/17 的实时动态/流体云如果没出现，请到系统设置允许 cataimd；桌面 2×2 小组件可以快速记笔记、待办或语音。",
     ),
     OnboardingPage(
         icon = "rotate-ccw",

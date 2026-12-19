@@ -524,8 +524,8 @@ fun SettingsScreen(
 
             MochiListSection(header = "关于") {
                 MochiListRow(
-                    title = "catnote",
-                    value = "v0.90 · 本地离线笔记",
+                    title = "cataimd",
+                    value = "v1.0 · 本地离线笔记",
                     leading = { MochiLucideIcon("info") },
                     chevron = true,
                     onClick = { nav.push("about") },

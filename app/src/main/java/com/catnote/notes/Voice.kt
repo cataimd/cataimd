@@ -237,7 +237,7 @@ internal object VoiceApi {
             VoiceProtocol.DeepSeek -> emptyList()
             VoiceProtocol.OpenAI -> listOf("model" to model)
         }
-        val boundary = "----CatNoteVoice${System.nanoTime()}"
+        val boundary = "----cataimdVoice${System.nanoTime()}"
         val body = multipart(boundary, fields, wav)
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -514,7 +514,7 @@ object VoiceModelStore {
                     instanceFollowRedirects = true
                     connectTimeout = 20_000
                     readTimeout = 120_000
-                    setRequestProperty("User-Agent", "CatNote")
+                    setRequestProperty("User-Agent", "cataimd")
                 }
                 conn.connect()
                 val code = conn.responseCode
