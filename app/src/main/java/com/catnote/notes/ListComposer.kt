@@ -1,6 +1,8 @@
 package com.catnote.notes
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,62 +10,51 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.dp
 import ui.feice.mochi.basic.MochiBarIconButton
-import ui.feice.mochi.basic.MochiButtonDefaults
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiCheckbox
-import ui.feice.mochi.basic.MochiCheckboxDefaults
 import ui.feice.mochi.basic.MochiIconButton
-import ui.feice.mochi.basic.MochiTextField
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.icons.MochiLucideIcon
-import ui.feice.mochi.list.MochiListRow
-import ui.feice.mochi.list.MochiListSection
-import ui.feice.mochi.navigation.MochiBackButton
 import ui.feice.mochi.navigation.MochiTitleBar
 import ui.feice.mochi.theme.MochiDefaults
 import ui.feice.mochi.theme.MochiTheme
 
-/** 列表编辑器支持的三种类型。 */
 internal enum class ListKind(val label: String) {
     Bullet("无序列表"),
     Ordered("有序列表"),
     Todo("待办"),
 }
 
-private data class ItemDraft(val indent: Int, val text: String, val checked: Boolean)
-
-private fun serializeList(kind: ListKind, items: List<ItemDraft>): String {
-    return items.filter { it.text.isNotBlank() }.joinToString("\n") { item ->
-        val indent = "  ".repeat(item.indent)
-        when (kind) {
-            ListKind.Bullet -> "$indent- ${item.text}"
-            ListKind.Ordered -> "${indent}1. ${item.text}"
-            ListKind.Todo -> "$indent- ${if (item.checked) "[x]" else "[ ]"} ${item.text}"
-        }
-    }
-}
+internal data class ItemDraft(
+    val indent: Int,
+    val text: String,
+    val checked: Boolean = false,
+)
 
 /**
- * 列表可视化编辑器：点「列表」分类里的任意类型后进入，创建 / 编辑列表项，完成写回 Markdown。
- * 界面全部使用 Mochi 组件：分组背景、Mochi 标题栏、Mochi 输入框、Mochi 复选框、Mochi 图标按钮与 Mochi 列表行。
+ * 列表编辑器：一条白色卡片装下全部列表项，输入框不再铺灰底，操作图标缩到行尾。
+ * 结构仍然是 Markdown 列表，返回的 onDone 字符串由 serializeList 生成。
  */
 @Composable
 internal fun ListComposer(
@@ -71,71 +62,101 @@ internal fun ListComposer(
     onCancel: () -> Unit,
     onDone: (String) -> Unit,
 ) {
+    var items by remember { mutableStateOf(listOf(ItemDraft(0, "", false))) }
     val cs = MochiTheme.colorScheme
     val ts = MochiTheme.textStyles
-    var items by remember(kind) { mutableStateOf(listOf(ItemDraft(0, "", false))) }
 
-    Box(
+    BackHandler(onBack = onCancel)
+
+    Column(
         Modifier
             .fillMaxSize()
-            .background(MochiDefaults.groupedBackground()),
+            .background(MochiDefaults.groupedBackground())
+            .imePadding(),
     ) {
-        Column(Modifier.fillMaxSize()) {
-            MochiTitleBar(
-                title = kind.label,
-                navigationIcon = { MochiBackButton(onClick = onCancel) },
-                actions = {
-                    MochiBarIconButton(onClick = { onDone(serializeList(kind, items)) }) {
-                        MochiLucideIcon("check", size = 22.dp, contentDescription = "完成")
-                    }
-                },
-            )
+        MochiTitleBar(
+            title = kind.label,
+            navigationIcon = {
+                MochiBarIconButton(onClick = onCancel) {
+                    MochiLucideIcon("chevron-left", size = 22.dp, contentDescription = "取消")
+                }
+            },
+            actions = {
+                MochiBarIconButton(onClick = { onDone(serializeList(kind, items)) }) {
+                    MochiLucideIcon("check", size = 22.dp, contentDescription = "完成")
+                }
+            },
+        )
+
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(top = 10.dp, bottom = 24.dp),
+        ) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp)
-                    .padding(top = 8.dp, bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(cs.surface),
             ) {
                 if (items.isEmpty()) {
-                    Text(
-                        "还没有列表项，点下方「添加列表项」开始创建",
-                        style = ts.subhead,
-                        color = cs.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
-                    )
-                }
-                items.forEachIndexed { index, item ->
-                    key(index) {
-                        ListItemRow(
-                            kind = kind,
-                            index = index,
-                            item = item,
-                            onChange = { new ->
-                                items = items.toMutableList().also { list -> list[index] = item.copy(text = new) }
-                            },
-                            onToggle = {
-                                items = items.toMutableList().also { list -> list[index] = item.copy(checked = !item.checked) }
-                            },
-                            onAddChild = {
-                                items = items.toMutableList().also { list ->
-                                    list.add(index + 1, ItemDraft(item.indent + 1, "", false))
-                                }
-                            },
-                            onDelete = {
-                                items = items.toMutableList().also { list -> list.removeAt(index) }
-                            },
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 28.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "还没有列表项，点下方「添加列表项」开始创建",
+                            style = ts.subhead,
+                            color = cs.onSurfaceVariant,
                         )
                     }
+                    RowDivider()
                 }
-                MochiListSection(modifier = Modifier.padding(top = 6.dp)) {
-                    MochiListRow(
-                        title = "添加列表项",
-                        leading = { MochiLucideIcon("plus") },
-                        onClick = { items = items + ItemDraft(0, "", false) },
+
+                items.forEachIndexed { index, item ->
+                    ListItemRow(
+                        kind = kind,
+                        index = index,
+                        item = item,
+                        onChange = { newText ->
+                            items = items.toMutableList().also {
+                                it[index] = item.copy(text = newText)
+                            }
+                        },
+                        onToggle = {
+                            items = items.toMutableList().also {
+                                it[index] = item.copy(checked = !item.checked)
+                            }
+                        },
+                        onAddChild = {
+                            val next = items.toMutableList()
+                            next.add(index + 1, ItemDraft(item.indent + 1, "", false))
+                            items = next
+                        },
+                        onDelete = {
+                            items = items.toMutableList().also { it.removeAt(index) }
+                        },
                     )
+                    RowDivider()
+                }
+
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            items = items + ItemDraft(0, "", false)
+                        }
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MochiLucideIcon("plus", size = 18.dp, tint = cs.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("添加列表项", style = ts.body, color = cs.primary)
                 }
             }
         }
@@ -143,7 +164,18 @@ internal fun ListComposer(
 }
 
 @Composable
-private fun ListItemRow(
+private fun RowDivider() {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp)
+            .height(1.dp)
+            .background(MochiTheme.colorScheme.onSurface.copy(alpha = 0.06f)),
+    )
+}
+
+@Composable
+internal fun ListItemRow(
     kind: ListKind,
     index: Int,
     item: ItemDraft,
@@ -154,72 +186,92 @@ private fun ListItemRow(
 ) {
     val cs = MochiTheme.colorScheme
     val ts = MochiTheme.textStyles
-    val taskColors = MochiCheckboxDefaults.colors(
-        checked = cs.primary,
-        checkmark = Color.Transparent,
-        ring = cs.onSurfaceVariant,
-    )
-    val deleteColors = MochiButtonDefaults.colors(MochiButtonStyle.Tonal).let {
-        it.copy(content = cs.error)
-    }
+    val indent = item.indent.coerceAtLeast(0).coerceAtMost(8)
+
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(start = (item.indent * 22).dp),
+            .heightIn(min = 52.dp)
+            .padding(start = 14.dp + (indent * 18).dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 行首标记：无序是圆点，有序是编号，待办是 Mochi 勾选圈
-        when (kind) {
-            ListKind.Bullet -> MarkerText("•")
-            ListKind.Ordered -> MarkerText("${index + 1}.")
-            ListKind.Todo -> Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) {
+            if (kind == ListKind.Todo) {
                 MochiCheckbox(
                     checked = item.checked,
                     onCheckedChange = { onToggle() },
-                    modifier = Modifier.size(22.dp),
-                    colors = taskColors,
+                    modifier = Modifier.size(20.dp),
                 )
+            } else {
+                MarkerText(if (kind == ListKind.Ordered) "${index + 1}." else "•")
             }
         }
         Spacer(Modifier.width(8.dp))
-        MochiTextField(
+        BasicTextField(
             value = item.text,
             onValueChange = onChange,
-            modifier = Modifier.weight(1f),
-            placeholder = "输入内容…",
-            singleLine = true,
-            clearButton = true,
-            textStyle = ts.body.copy(
-                color = if (item.checked) cs.onSurfaceVariant else cs.onSurface,
-                textDecoration = if (item.checked) TextDecoration.LineThrough else null,
-            ),
+            textStyle = ts.body.copy(color = cs.onSurface),
+            cursorBrush = SolidColor(cs.onSurface),
+            modifier = Modifier.weight(1f).padding(vertical = 10.dp),
+            decorationBox = { inner ->
+                Box {
+                    if (item.text.isEmpty()) {
+                        Text(
+                            "输入内容…",
+                            style = ts.body,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                    inner()
+                }
+            },
         )
-        Spacer(Modifier.width(4.dp))
         MochiIconButton(
             onClick = onAddChild,
-            size = MochiButtonDefaults.IconSizeSmall,
-            style = MochiButtonStyle.Tonal,
+            style = MochiButtonStyle.Text,
+            size = 34.dp,
         ) {
-            MochiLucideIcon("list-plus", size = MochiButtonDefaults.IconGlyphSmall, contentDescription = "添加子项")
+            MochiLucideIcon(
+                "list-plus",
+                size = 18.dp,
+                tint = cs.onSurfaceVariant,
+                contentDescription = "添加子项",
+            )
         }
-        Spacer(Modifier.width(2.dp))
         MochiIconButton(
             onClick = onDelete,
-            size = MochiButtonDefaults.IconSizeSmall,
-            style = MochiButtonStyle.Tonal,
-            colors = deleteColors,
+            style = MochiButtonStyle.Text,
+            size = 34.dp,
         ) {
-            MochiLucideIcon("trash", size = MochiButtonDefaults.IconGlyphSmall, contentDescription = "删除")
+            MochiLucideIcon(
+                "trash",
+                size = 18.dp,
+                tint = cs.error,
+                contentDescription = "删除",
+            )
         }
     }
 }
 
 @Composable
-private fun MarkerText(text: String) {
+internal fun MarkerText(text: String) {
     Text(
-        text,
-        style = MochiTheme.textStyles.subhead.copy(textAlign = TextAlign.Center),
+        text = text,
+        style = MochiTheme.textStyles.subhead,
         color = MochiTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.width(24.dp),
     )
 }
+
+/** 写回 Markdown：无序用 "- "，有序沿用连续 "1. "，待办用 "- [ ] / - [x] "。 */
+internal fun serializeList(kind: ListKind, items: List<ItemDraft>): String =
+    items.filter { it.text.isNotBlank() }
+        .mapIndexed { index, item ->
+            val indent = "  ".repeat(item.indent.coerceAtLeast(0))
+            val marker = when (kind) {
+                ListKind.Bullet -> "- "
+                ListKind.Ordered -> "1. "
+                ListKind.Todo -> if (item.checked) "- [x] " else "- [ ] "
+            }
+            indent + marker + item.text.trim()
+        }
+        .joinToString("\n")

@@ -1,16 +1,36 @@
-<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
-    android:drawable="@drawable/ic_splash_spinner_vector">
-    <target android:name="splash_spinner_rotation">
-        <aapt:attr name="android:animation">
-            <objectAnimator
-                android:duration="1000"
-                android:interpolator="@android:anim/linear_interpolator"
-                android:propertyName="rotation"
-                android:repeatCount="infinite"
-                android:repeatMode="restart"
-                android:valueFrom="0"
-                android:valueTo="360" />
-        </aapt:attr>
-    </target>
-</animated-vector>
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ 启动页图标：静态 CatNote 图标，不再使用旋转动画。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="432dp"
+    android:height="432dp"
+    android:viewportWidth="432"
+    android:viewportHeight="432">
+    <!-- 黑色圆角便签本 -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M144,72 H288 A72,72 0 0 1 360,144 V288 A72,72 0 0 1 288,360 H144 A72,72 0 0 1 72,288 V144 A72,72 0 0 1 144,72 Z" />
+    <!-- 白色便签纸 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M144,136 Q144,108 172,108 L252,108 L288,144 L288,296 Q288,324 260,324 L172,324 Q144,324 144,296 Z" />
+    <!-- 折角 -->
+    <path
+        android:fillColor="#D9D9D9"
+        android:pathData="M252,108 L288,144 L252,144 Z" />
+    <!-- 文字行 -->
+    <path
+        android:strokeColor="#808080"
+        android:strokeWidth="16"
+        android:strokeLineCap="round"
+        android:pathData="M188,200 L272,200" />
+    <path
+        android:strokeColor="#808080"
+        android:strokeWidth="16"
+        android:strokeLineCap="round"
+        android:pathData="M188,236 L272,236" />
+    <path
+        android:strokeColor="#808080"
+        android:strokeWidth="16"
+        android:strokeLineCap="round"
+        android:pathData="M188,272 L248,272" />
+</vector>
