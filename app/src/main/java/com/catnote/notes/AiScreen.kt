@@ -190,16 +190,18 @@ fun AiTab(
     var attachOpen by remember { mutableStateOf(false) }
 
     /** 保存当前会话；切换新对话 / 打开历史对话前先同步落盘，避免状态被覆盖前还没写文件。 */
-    fun persistCurrentChat() {
-        if (messages.isEmpty()) return
+    fun persistCurrentChat(): Boolean {
+        if (messages.isEmpty()) return true
         val id = sessionId ?: ChatStore.newId().also { sessionId = it }
         val firstUser = messages.firstOrNull { it.role == "user" }
         val title = firstUser?.text?.replace('\n', ' ')?.trim()?.take(20)?.takeIf { it.isNotBlank() }
             ?: if (firstUser != null) "图片提问" else "新对话"
-        ChatStore.save(
+        val saved = ChatStore.save(
             context,
             ChatSession(id, title, System.currentTimeMillis(), messages.toMutableList()),
         )
+        if (!saved) toast.show("对话保存失败，请检查存储空间")
+        return saved
     }
 
     // 从系统相册选图：选完在后台压缩存盘，再挂到输入坞上
@@ -240,16 +242,21 @@ fun AiTab(
     // 历史页点某条对话后，在这里打开它
     LaunchedEffect(openChatSessionId.value) {
         val id = openChatSessionId.value ?: return@LaunchedEffect
-        openChatSessionId.value = null
         val s = withContext(Dispatchers.IO) { ChatStore.list(context).firstOrNull { it.id == id } }
-        if (s != null) {
-            persistCurrentChat()
-            chatEpoch++
-            loading = false
-            sessionId = s.id
-            messages.clear()
-            messages.addAll(s.messages)
+        if (s == null) {
+            openChatSessionId.value = null
+            return@LaunchedEffect
         }
+        if (!persistCurrentChat()) {
+            openChatSessionId.value = null
+            return@LaunchedEffect
+        }
+        chatEpoch++
+        loading = false
+        sessionId = s.id
+        messages.clear()
+        messages.addAll(s.messages)
+        openChatSessionId.value = null
     }
 
     // 对话有内容就自动存盘（标题取首条提问前 20 字）
@@ -264,7 +271,7 @@ fun AiTab(
     }
 
     fun newChat() {
-        persistCurrentChat()
+        if (!persistCurrentChat()) return
         chatEpoch++
         loading = false
         messages.clear()
@@ -420,13 +427,16 @@ fun AiTab(
                 null
             }
             val plannedQueries = searchPlanResult?.getOrNull()?.queries
+            val fallbackQuery = cleanSearchQuery(q)
             val webQueries: List<String> = when {
                 !webSearchEnabled || q.isBlank() -> emptyList()
-                // 明确说“搜一下 / 查一下”时用户已经做了选择，直接搜完整问题，省掉一轮 AI 规划请求
-                explicitSearch -> listOf(q.trim())
-                plannedQueries != null -> plannedQueries
-                // AI 规划失败 / 不支持 JSON 时也别放弃，直接用完整问题搜一次
-                else -> listOf(q.trim())
+                // 明确说“搜一下 / 查一下”时直接用清洗后的短查询，省掉一轮额外的 AI 规划请求
+                explicitSearch -> listOfNotNull(fallbackQuery)
+                plannedQueries != null && plannedQueries.isNotEmpty() -> plannedQueries
+                // AI 判断不需要搜索
+                plannedQueries != null -> emptyList()
+                // AI 规划调用失败 / 不支持 JSON 时，用清洗后的短查询搜一次
+                else -> listOfNotNull(fallbackQuery)
             }
             val webResults = if (webQueries.isNotEmpty()) WebSearch.searchMany(webQueries) else emptyList()
             val webQuery = webQueries.takeIf { it.isNotEmpty() }?.joinToString("、")
@@ -1035,24 +1045,24 @@ private fun ChatBubble(
             }
         }
 
-        if (!isUser && (m.scopeLabel.isNotBlank() || m.sources.isNotEmpty() || m.webQuery != null)) {
-            ChatSourcesPanel(m = m, onOpenSource = onOpenSource)
-        }
-
-        // 每条 AI 回复底部放文字按钮
+        // 每条 AI 回复底部放可视化操作按钮，放在来源折叠栏上面，避免被长来源列表压到看不见
         if (!isUser && m.text.isNotBlank()) {
             Row(
                 modifier = Modifier.padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                ReplyTextButton("复制") { onCopy(m.text) }
+                ReplyActionButton("复制", "copy") { onCopy(m.text) }
                 if (isInboxScope) {
-                    ReplyTextButton("采纳并合并") { onAdopt(m.text) }
+                    ReplyActionButton("采纳并合并", "check") { onAdopt(m.text) }
                 } else {
-                    ReplyTextButton("转笔记") { onToNote(m.text) }
+                    ReplyActionButton("转笔记", "square-pen") { onToNote(m.text) }
                 }
-                ReplyTextButton("分享") { onShare(m.text) }
+                ReplyActionButton("分享", "share-2") { onShare(m.text) }
             }
+        }
+
+        if (!isUser && (m.scopeLabel.isNotBlank() || m.sources.isNotEmpty() || m.webQuery != null)) {
+            ChatSourcesPanel(m = m, onOpenSource = onOpenSource)
         }
     }
 }
@@ -1065,43 +1075,78 @@ private fun ChatSourcesPanel(m: ChatMessage, onOpenSource: (ChatSource) -> Unit)
     val cited = m.sources.filter { it.used }
     val webFailed = !m.webQuery.isNullOrBlank() && read.none { it.kind == "web" }
     var expanded by remember(m.ts) { mutableStateOf(false) }
+    var readExpanded by remember(m.ts) { mutableStateOf(false) }
+    val summaryParts = buildList {
+        if (cited.isNotEmpty()) add("引用 ${cited.size}")
+        if (read.isNotEmpty()) add("读取 ${read.size}")
+        if (!m.webQuery.isNullOrBlank()) add(if (webFailed) "联网无结果" else "已联网")
+    }
+    val summary = if (summaryParts.isEmpty()) "来源与检索" else "来源 · " + summaryParts.joinToString(" · ")
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 6.dp, start = 2.dp, end = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        if (m.scopeLabel.isNotBlank()) {
+        MochiButton(
+            onClick = { expanded = !expanded },
+            style = MochiButtonStyle.Outlined,
+            minHeight = 32.dp,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            MochiLucideIcon(if (expanded) "chevron-up" else "chevron-down", size = 14.dp)
+            Spacer(Modifier.width(4.dp))
             Text(
-                "知识库：${m.scopeLabel}",
+                summary,
                 style = ts.labelSmall,
-                color = cs.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-        if (!m.webQuery.isNullOrBlank()) {
-            Text(
-                if (webFailed) "联网搜索：${m.webQuery}（没有取到结果）" else "联网搜索：${m.webQuery}",
-                style = ts.labelSmall,
-                color = cs.onSurfaceVariant,
-            )
-        }
-        if (cited.isNotEmpty()) {
-            Text("引用来源", style = ts.labelSmall, color = cs.onSurfaceVariant)
-            cited.forEach { source -> ChatSourceRow(source, onOpenSource) }
-        } else if (read.isNotEmpty()) {
-            Text("未标注具体引用来源", style = ts.labelSmall, color = cs.onSurfaceVariant)
-        }
-        if (read.isNotEmpty()) {
-            Text("本次读取 ${read.size} 个来源", style = ts.labelSmall, color = cs.onSurfaceVariant)
-            read.take(if (expanded) read.size else 5).forEach { source -> ChatSourceRow(source, onOpenSource) }
-            if (read.size > 5) {
-                MochiButton(
-                    onClick = { expanded = !expanded },
-                    style = MochiButtonStyle.Text,
-                    minHeight = 28.dp,
-                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
-                ) {
-                    Text(if (expanded) "收起" else "展开全部", style = ts.labelSmall)
+        if (expanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (m.scopeLabel.isNotBlank()) {
+                    Text(
+                        "知识库：${m.scopeLabel}",
+                        style = ts.labelSmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+                if (!m.webQuery.isNullOrBlank()) {
+                    Text(
+                        if (webFailed) "联网搜索：${m.webQuery}（没有取到结果）" else "联网搜索：${m.webQuery}",
+                        style = ts.labelSmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                }
+                if (cited.isNotEmpty()) {
+                    Text("引用来源", style = ts.labelSmall, color = cs.onSurfaceVariant)
+                    cited.forEach { source -> ChatSourceRow(source, onOpenSource) }
+                } else if (read.isNotEmpty()) {
+                    Text("未标注具体引用来源", style = ts.labelSmall, color = cs.onSurfaceVariant)
+                }
+                if (read.isNotEmpty()) {
+                    MochiButton(
+                        onClick = { readExpanded = !readExpanded },
+                        style = MochiButtonStyle.Text,
+                        minHeight = 28.dp,
+                        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                    ) {
+                        MochiLucideIcon(if (readExpanded) "chevron-up" else "chevron-down", size = 13.dp)
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "本次读取 ${read.size} 个来源",
+                            style = ts.labelSmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                    if (readExpanded) {
+                        read.forEach { source -> ChatSourceRow(source, onOpenSource) }
+                    }
                 }
             }
         }
@@ -1150,14 +1195,16 @@ private fun ChatSourceRow(source: ChatSource, onOpenSource: (ChatSource) -> Unit
 }
 
 @Composable
-private fun ReplyTextButton(label: String, onClick: () -> Unit) {
+private fun ReplyActionButton(label: String, icon: String, onClick: () -> Unit) {
     MochiButton(
         onClick = onClick,
-        style = MochiButtonStyle.Text,
-        minHeight = 32.dp,
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        style = MochiButtonStyle.Tonal,
+        minHeight = 34.dp,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
     ) {
-        Text(label, style = MochiTheme.textStyles.subhead)
+        MochiLucideIcon(icon, size = 14.dp)
+        Spacer(Modifier.width(4.dp))
+        Text(label, style = MochiTheme.textStyles.labelSmall)
     }
 }
 

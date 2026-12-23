@@ -447,8 +447,73 @@ private val WEB_TRIGGERS = listOf(
     "百度一下", "谷歌一下",
 )
 
-/** 用户明确要求搜索 / 查资料；命中时直接搜索完整问题，跳过 AI 搜索规划。 */
+/** 用户明确要求搜索 / 查资料；命中时用清洗后的短查询直接搜索，不再额外请 AI 规划。 */
 fun asksWebSearch(q: String): Boolean = WEB_TRIGGERS.any { q.contains(it) }
+
+private val SEARCH_QUERY_PREFIXES = listOf(
+    "帮我上网搜一下", "帮我上网搜", "帮我上网查一下", "帮我上网查",
+    "帮我联网搜索一下", "帮我联网搜一下", "帮我联网搜",
+    "帮我搜索一下", "帮我搜一下", "帮我查一下", "帮我找一下",
+    "帮我搜索", "帮我搜", "帮我查", "帮我找",
+    "请帮我上网搜一下", "请帮我上网搜", "请帮我搜一下", "请帮我查一下",
+    "请帮我", "请你帮我", "麻烦你帮我", "麻烦你", "麻烦帮我",
+    "可以帮我", "能不能帮我", "能不能",
+    "上网搜索一下", "上网搜索", "上网搜一下", "上网搜", "上网查一下", "上网查",
+    "联网搜索一下", "联网搜索", "联网搜一下", "联网搜", "联网查一下", "联网查",
+    "网上搜一下", "网上搜", "网上查一下", "网上查", "网络上搜",
+    "在线搜索", "在线搜",
+    "搜索一下", "搜一下", "搜一搜", "搜搜", "搜下", "一搜", "查一下", "查一查", "查查", "查下", "一查", "找一下", "找找",
+    "请问一下", "请问", "问一下", "问下", "问一问", "问问",
+    "我想问一下", "我想问", "我想知道", "我想了解一下", "我想了解", "了解一下",
+    "你知道", "能告诉我", "告诉我", "介绍一下", "解释一下", "说一下", "说说",
+    "请你", "帮我",
+).sortedByDescending { it.length }
+
+private val SEARCH_QUERY_SUFFIXES = listOf(
+    "帮我上网搜一下", "帮我上网搜", "帮我上网查一下", "帮我上网查",
+    "帮我搜一下", "帮我搜索一下", "帮我查一下", "帮我找一下",
+    "上网搜一下", "上网搜索一下", "上网搜", "上网查一下",
+    "联网搜一下", "联网搜索一下", "联网搜索", "联网搜",
+    "网上搜一下", "网上搜", "网上查一下", "网上查",
+    "搜索一下", "搜一下", "搜一搜", "搜下", "一搜", "查一下", "查一查", "查查", "查下", "一查", "找一下", "找找",
+    "谢谢", "谢谢啦", "感谢", "麻烦了", "麻烦了", "可以吗", "好吗", "行吗", "行不行", "好不好",
+    "一下",
+).sortedByDescending { it.length }
+
+private fun String.trimSearchPunctuation(): String =
+    trim { it.isWhitespace() || it in "，,。.!！?？:：、；;（）()【】[]《》“”" }
+
+/**
+ * 把「问一下新西兰的历史上网搜一下」这类整句话收拾成搜索引擎能用的短查询。
+ * 必应 RSS 对自然语言整句会按第一个词/字去搜，不能把用户的整句话原样丢过去。
+ */
+internal fun cleanSearchQuery(raw: String): String? {
+    var s = raw.trimSearchPunctuation()
+    if (s.isBlank()) return null
+    var changed = true
+    while (changed && s.isNotEmpty()) {
+        changed = false
+        for (prefix in SEARCH_QUERY_PREFIXES) {
+            if (s.startsWith(prefix)) {
+                s = s.removePrefix(prefix).trimSearchPunctuation()
+                changed = true
+                break
+            }
+        }
+    }
+    changed = true
+    while (changed && s.isNotEmpty()) {
+        changed = false
+        for (suffix in SEARCH_QUERY_SUFFIXES) {
+            if (s.endsWith(suffix)) {
+                s = s.removeSuffix(suffix).trimSearchPunctuation()
+                changed = true
+                break
+            }
+        }
+    }
+    return s.takeIf { it.isNotBlank() }
+}
 
 private val WEB_SEARCH_PLANNER_SYSTEM = """
 你是 cataimd 的联网搜索规划器。只决定是否需要联网、应该搜什么，不回答用户。
@@ -461,6 +526,7 @@ private val WEB_SEARCH_PLANNER_SYSTEM = """
 不需要联网：纯闲聊、常识问答、算术、翻译 / 改写 / 润色 / 总结用户已有文字、只基于给定笔记的整理。
 需要联网时：
 - 生成 1–4 条互补的搜索词，保留核心实体、时间、地点等限定信息；
+- 每条搜索词保持短查询（约 2–30 个字），去掉“问一下 / 帮我搜一下 / 上网搜一下”等口语指令，不要把用户整句原样当搜索词；
 - 可以从不同角度、同义词、官方来源、关联主题拆成多条，允许大范围搜索笔记之外的公开信息；
 - 不要只取用户原话的第一个字或一个单字；
 - 用户明确要求联网时必须 search=true；用户说“多搜一些 / 大范围”时尽量给 3–4 条。
@@ -510,12 +576,13 @@ internal suspend fun planWebSearch(
             val queries = buildList {
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
-                        val query = arr.optString(i).trim()
-                        if (query.length >= minLength && query !in this) add(query)
+                        val raw = arr.optString(i).trim()
+                        val query = cleanSearchQuery(raw)
+                        if (query != null && query.length >= minLength && query !in this) add(query)
                     }
                 }
             }.take(4)
-            WebSearchPlan(queries.ifEmpty { listOf(q) })
+            WebSearchPlan(queries.ifEmpty { listOf(cleanSearchQuery(q) ?: q) })
         }
     }
 }

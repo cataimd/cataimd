@@ -65,11 +65,18 @@ fun ChatHistoryScreen(
     val sessions by produceState(emptyList<ChatSession>(), refresh) {
         value = withContext(Dispatchers.IO) { ChatStore.list(context) }
     }
-    // 从 AI 页再次进入历史页时重新读盘，别让上一次进入时缓存的空列表留在界面上
-    LaunchedEffect(nav.current) {
-        if (nav.current == "chat-history") refresh++
+    val fileCount by produceState(-1, refresh) {
+        value = withContext(Dispatchers.IO) { ChatStore.fileCount(context) }
     }
     var query by remember { mutableStateOf("") }
+    // 从 AI 页再次进入历史页时重新读盘并清空搜索条件，别让缓存/旧搜索词把对话全过滤掉
+    LaunchedEffect(nav.current) {
+        if (nav.current == "chat-history") {
+            query = ""
+            refresh++
+        }
+    }
+    val projectName = ProjectStore.active(context)?.name ?: "默认项目"
     var renameTarget by remember { mutableStateOf<ChatSession?>(null) }
     var confirmDeleteId by remember { mutableStateOf<String?>(null) }
     var confirmClearAll by remember { mutableStateOf(false) }
@@ -108,7 +115,9 @@ fun ChatHistoryScreen(
                 item {
                     MochiEmptyState(
                         title = "还没有对话",
-                        message = "在 AI 页提问后，对话会出现在这里。",
+                        message = "在 AI 页提问后，对话会出现在这里。" +
+                            "\n当前项目：$projectName · " +
+                            (if (fileCount < 0) "正在读取本地文件…" else "本地会话文件 $fileCount 个"),
                         icon = { MochiLucideIcon("messages-square", size = 48.dp) },
                     )
                 }

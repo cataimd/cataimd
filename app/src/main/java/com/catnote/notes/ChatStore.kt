@@ -10,8 +10,6 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 /** 消息里附带的一个附件。kind: "image"（图片）/ "file"（文件），path 是应用私有目录里的本地文件。 */
 data class ChatAttachment(
@@ -56,56 +54,66 @@ object ChatStore {
 
     fun newId(): String = System.currentTimeMillis().toString(36) + (100..999).random()
 
-    fun list(ctx: Context): List<ChatSession> =
-        dir(ctx).listFiles { f -> f.extension == "json" }.orEmpty()
-            .mapNotNull { f -> runCatching { parse(f.readText()) }.getOrNull() }
-            .sortedByDescending { it.updatedAt }
+    /** 只用于历史页空状态诊断：磁盘上有几个会话文件（含未替换完成的临时文件）。 */
+    fun fileCount(ctx: Context): Int =
+        dir(ctx).listFiles { f -> f.extension == "json" || f.name.endsWith(".json.tmp") }
+            .orEmpty().size
 
-    fun save(ctx: Context, s: ChatSession) {
+    fun list(ctx: Context): List<ChatSession> {
+        val folder = dir(ctx)
+        val byId = LinkedHashMap<String, ChatSession>()
+        fun keep(session: ChatSession?) {
+            if (session == null || session.id.isBlank()) return
+            val old = byId[session.id]
+            if (old == null || session.updatedAt >= old.updatedAt) byId[session.id] = session
+        }
+        // 上次写盘中断时，临时文件可能是唯一完整副本；先读它，正式 .json 更新时间更新时会覆盖
+        folder.listFiles { f -> f.name.endsWith(".json.tmp") }.orEmpty().forEach { f ->
+            keep(runCatching { parse(f.readText()) }.getOrNull())
+        }
+        folder.listFiles { f -> f.extension == "json" }.orEmpty().forEach { f ->
+            keep(runCatching { parse(f.readText()) }.getOrNull())
+        }
+        return byId.values.sortedByDescending { it.updatedAt }
+    }
+
+    fun save(ctx: Context, s: ChatSession): Boolean =
         runCatching {
             val target = file(ctx, s.id)
             val temp = File(target.parentFile, "${target.name}.tmp")
             val json = toJson(s)
             temp.writeText(json)
-            // 先写临时文件再原子替换，避免写到一半被杀进程时把整段历史截成坏 JSON
-            try {
-                Files.move(
-                    temp.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (e: Exception) {
-                try {
-                    Files.move(
-                        temp.toPath(),
-                        target.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING,
-                    )
-                } catch (e2: Exception) {
-                    target.writeText(json)
-                    temp.delete()
-                }
+            // 先写临时文件再替换，避免写到一半被杀进程时把整段历史截成坏 JSON
+            if (!temp.renameTo(target)) {
+                target.writeText(json)
+                temp.delete()
             }
-        }
-    }
+            true
+        }.getOrDefault(false)
 
     fun delete(ctx: Context, id: String) {
         // 顺手清掉这段对话用到的图片 / 文件，别让私有目录越攒越大
-        runCatching { parse(file(ctx, id).readText()) }
-            .getOrNull()
+        val target = file(ctx, id)
+        val temp = File(target.parentFile, "${target.name}.tmp")
+        val session = runCatching { parse(target.readText()) }.getOrNull()
+            ?: runCatching { parse(temp.readText()) }.getOrNull()
+        session
             ?.messages
             ?.flatMap { it.attachments }
             ?.forEach { a ->
                 if (a.kind == "image") ChatImages.delete(a.path) else ChatFiles.delete(a.path)
             }
-        file(ctx, id).delete()
+        target.delete()
+        temp.delete()
     }
 
     /** 清空全部对话：逐条走 delete，连带到私有目录里的图片 / 文件一起清掉。 */
     fun clearAll(ctx: Context) {
-        dir(ctx).listFiles { f -> f.extension == "json" }.orEmpty()
+        val folder = dir(ctx)
+        folder.listFiles { f -> f.extension == "json" }.orEmpty()
             .forEach { f -> delete(ctx, f.nameWithoutExtension) }
+        folder.listFiles { f -> f.name.endsWith(".json.tmp") }.orEmpty()
+            .forEach { it.delete() }
     }
 
     private fun parse(text: String): ChatSession {
