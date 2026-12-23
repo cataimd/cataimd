@@ -13,6 +13,9 @@ import android.graphics.Matrix
 import android.net.Uri
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -409,6 +412,9 @@ object ChatFiles {
 /** 一条联网搜索结果。 */
 data class WebResult(val title: String, val url: String, val snippet: String)
 
+/** AI 自己决定是否联网、搜什么之后得到的搜索计划。 */
+data class WebSearchPlan(val queries: List<String>)
+
 /** 明确的联网指令词。 */
 private val WEB_TRIGGERS = listOf(
     "联网搜索", "联网搜", "联网查", "联网回答",
@@ -423,7 +429,7 @@ private val WEB_TRIGGERS = listOf(
     "百度一下", "谷歌一下",
 )
 
-/** 明显在问“笔记以外的现实世界”时，即使没说“搜索”，也自动联网。 */
+/** 明显的联网信号：AI 规划失败时作为旧规则的回退判断。 */
 private val WEB_SIGNALS = listOf(
     "各国", "其他国家", "别的国家", "世界上", "现实中", "现实世界",
     "新闻", "最新消息", "国际上", "真实世界", "外国", "国外", "全世界",
@@ -453,9 +459,8 @@ private val AUTO_WEB_STOP_WORDS = listOf(
 )
 
 /**
- * 默认的“自动联网”判断：明确说搜/查、问现实世界或最新信息时直接搜；
- * 否则看问题内容在设定文档（当前授权笔记 + 中转站）里的覆盖程度，
- * 覆盖不足就自动联网。附件和纯聊天/写作请求不会自动搜。
+ * 旧的自动联网判断：只在 AI 搜索规划调用失败、或模型不支持 JSON 规划时作为回退。
+ * 正常联网由 AI 自己决定是否搜索、搜索什么。
  */
 internal fun shouldAutoWebSearch(
     query: String,
@@ -490,23 +495,81 @@ internal fun shouldAutoWebSearch(
 }
 
 /**
- * 取出联网搜索的搜索词：把「帮我搜 / 搜索一下」这类指令词和口语填充去掉，
- * 剩下尽量原样的问题主体交给搜索引擎，避免把「我 / 帮我」这些字当成关键词。
+ * 取出联网搜索的搜索词：直接使用用户的完整提问，不再剥离句子。
+ * 之前按指令词清理时可能只剩一两个字，导致网页搜索看起来只搜了第一个字。
  */
 fun extractWebQuery(q: String, force: Boolean = false): String? {
     if (!force && !wantsWebSearch(q)) return null
-    var rest = q
-    WEB_TRIGGERS.sortedByDescending { it.length }.forEach { rest = rest.replace(it, " ") }
-    listOf(
-        "帮我", "给我", "请你", "麻烦你", "麻烦", "能不能", "可以帮我",
-        "帮我搜", "帮我查", "查一下", "查一查", "查查", "一下",
-        "请问", "我想问", "我的意思是", "我是说",
-    ).forEach { rest = rest.replace(it, " ") }
-    rest = rest
-        .replace(Regex("[，。！？、：；‘’“”\"'（）()\\[\\]【】《》]+"), " ")
-        .replace(Regex("\\s+"), " ")
-        .trim()
-    return rest.ifBlank { q }
+    return q.trim().takeIf { it.isNotBlank() }
+}
+
+private val WEB_SEARCH_PLANNER_SYSTEM = """
+你是 cataimd 的联网搜索规划器。只决定是否需要联网、应该搜什么，不回答用户。
+需要联网：
+1. 用户明确说“搜索 / 查一下 / 联网 / 帮我找资料”等；
+2. 问题涉及现实世界、最新消息、实时数据、人物 / 机构 / 产品 / 作品 / 事件，或需要外部信息核实；
+3. 笔记上下文不足，或用户想了解笔记之外的内容；
+4. 用户要求“多搜一些 / 大范围搜索 / 多找几个角度”。
+不需要联网：纯闲聊、常识问答、算术、翻译 / 改写 / 润色 / 总结用户已有文字、只基于给定笔记的整理。
+需要联网时：
+- 生成 1–4 条互补的搜索词，保留核心实体、时间、地点等限定信息；
+- 可以从不同角度、同义词、官方来源、关联主题拆成多条，允许大范围搜索笔记之外的公开信息；
+- 不要只取用户原话的第一个字或一个单字；
+- 用户明确要求联网时必须 search=true；用户说“多搜一些 / 大范围”时尽量给 3–4 条。
+只输出严格的 JSON（不要 Markdown 代码块、不要解释）：
+{"search":true,"queries":["搜索词1","搜索词2"]}
+不搜索时输出：
+{"search":false,"queries":[]}
+""".trimIndent()
+
+/**
+ * 让 AI 自己判断这次是否需要联网，以及要搜哪些词。
+ * 失败时返回 failure，由调用方回退到旧规则；成功但 queries 为空表示 AI 判断不需要搜索。
+ */
+internal suspend fun planWebSearch(
+    config: AiClient.Config,
+    question: String,
+    context: String,
+    hasAttachments: Boolean,
+    customPrompt: String = "",
+): Result<WebSearchPlan> {
+    val q = question.trim()
+    if (q.isBlank()) return Result.success(WebSearchPlan(emptyList()))
+    val plannerUser = buildString {
+        if (context.isNotBlank()) {
+            append("【笔记上下文（节选，用来判断笔记是否已经能回答）】\n")
+            append(context.take(6000))
+            append("\n\n")
+        }
+        if (hasAttachments) append("【附件】用户本次附带了图片或文件。\n\n")
+        if (customPrompt.isNotBlank()) {
+            append("【用户自定义要求】\n")
+            append(customPrompt.take(1000))
+            append("\n\n")
+        }
+        append("【用户最新问题】\n").append(q)
+    }
+    return AiClient.chat(config, WEB_SEARCH_PLANNER_SYSTEM, plannerUser).mapCatching { text ->
+        val start = text.indexOf('{')
+        val end = text.lastIndexOf('}')
+        if (start < 0 || end <= start) error("联网规划没有返回 JSON")
+        val obj = JSONObject(text.substring(start, end + 1))
+        if (!obj.optBoolean("search", false)) {
+            WebSearchPlan(emptyList())
+        } else {
+            val arr = obj.optJSONArray("queries")
+            val minLength = if (q.length <= 1) 1 else 2
+            val queries = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val query = arr.optString(i).trim()
+                        if (query.length >= minLength && query !in this) add(query)
+                    }
+                }
+            }.take(4)
+            WebSearchPlan(queries.ifEmpty { listOf(q) })
+        }
+    }
 }
 
 /** 极简网页搜索：必应 → 必应网页版 → 360，轮着试，返回标题 / 链接 / 摘要，最多 8 条。 */
@@ -558,6 +621,34 @@ object WebSearch {
         lastSource = ""
         lastDebug = log.toString() + "全部失败"
         emptyList()
+    }
+
+    /**
+     * 并行执行 AI 给出的多条搜索词，按 URL 去重，合并后限制总条数。
+     * 任何一条查询失败都不会影响其他查询。
+     */
+    suspend fun searchMany(queries: List<String>, maxResults: Int = 16): List<WebResult> {
+        val cleanQueries = queries.map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(4)
+        if (cleanQueries.isEmpty()) return emptyList()
+        val batches = coroutineScope {
+            cleanQueries.map { query -> async { search(query) } }.awaitAll()
+        }
+        val seen = HashSet<String>()
+        val out = ArrayList<WebResult>()
+        for (batch in batches) {
+            for (result in batch) {
+                val key = result.url.trim().ifBlank {
+                    "${result.title.trim()}|${result.snippet.trim()}"
+                }
+                if (key.isBlank() || !seen.add(key)) continue
+                out += result
+                if (out.size >= maxResults) return out
+            }
+        }
+        return out
     }
 
     private fun searchBingHtml(query: String): List<WebResult> {

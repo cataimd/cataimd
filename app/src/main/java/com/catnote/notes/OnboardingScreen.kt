@@ -75,7 +75,7 @@ private val onboardingPages = listOf(
     OnboardingPage(
         icon = "rotate-ccw",
         title = "AI 有据可查、可回滚",
-        body = "AI 回答会列出知识库、引用来源和本次读取来源，点来源可跳转；AI 写入笔记、语音或待办后可在「AI 改动记录」撤销。联网搜索默认自动，可在加号菜单里关闭。",
+        body = "AI 回答会列出知识库、引用来源和本次读取来源，点来源可跳转；AI 写入笔记、语音或待办后可在「AI 改动记录」撤销。联网搜索开启后由 AI 自己决定是否搜索、搜什么，可在加号菜单里关闭。",
     ),
 )
 

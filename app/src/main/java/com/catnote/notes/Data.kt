@@ -89,7 +89,7 @@ object Prefs {
     fun setSearchHighlight(ctx: Context, v: String?) =
         sp(ctx).edit().putString(searchHighlightKey(ctx), v).apply()
 
-    /** AI 自动联网：默认开启；关闭后连“帮我搜一下”也不会联网。 */
+    /** AI 联网权限：默认开启；关闭后 AI 不会联网搜索。 */
     fun isWebSearchEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("ai_web_search_enabled", true)
     fun setWebSearchEnabled(ctx: Context, v: Boolean) =
         sp(ctx).edit().putBoolean("ai_web_search_enabled", v).apply()

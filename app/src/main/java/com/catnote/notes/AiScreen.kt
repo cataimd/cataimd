@@ -265,7 +265,7 @@ fun AiTab(
         val next = !webSearchEnabled
         webSearchEnabled = next
         Prefs.setWebSearchEnabled(context, next)
-        toast.show(if (next) "联网搜索：自动" else "联网搜索已关闭")
+        toast.show(if (next) "联网搜索：由 AI 决定" else "联网搜索已关闭")
     }
 
     fun copyText(text: String) {
@@ -394,17 +394,25 @@ fun AiTab(
                     }
                 }
             }
-            // 默认自动联网：明确“帮我搜 / 联网搜”、问现实/最新信息，或问题在设定文档里覆盖不足时才搜。
-            // 用户在加号菜单里关闭后，任何问题都不再联网。
-            val webQuery = if (
-                webSearchEnabled && q.isNotBlank() &&
-                shouldAutoWebSearch(q, notes, inbox, atts.isNotEmpty())
-            ) {
-                extractWebQuery(q, force = true)?.takeIf { it.isNotBlank() }
+            val customPrompt = Prefs.getAiCustomPrompt(context).trim()
+            // 联网权限由用户开关决定；开启后由 AI 自己判断要不要搜、搜什么、可以搜多条。
+            val aiConfig = AiClient.currentConfig(context)
+            val searchPlanResult = if (webSearchEnabled && q.isNotBlank()) {
+                planWebSearch(aiConfig, q, ctx, atts.isNotEmpty(), customPrompt)
             } else {
                 null
             }
-            val webResults = if (webQuery != null) WebSearch.search(webQuery) else emptyList()
+            val plannedQueries = searchPlanResult?.getOrNull()?.queries
+            val webQueries: List<String> = when {
+                !webSearchEnabled || q.isBlank() -> emptyList()
+                plannedQueries != null -> plannedQueries
+                // AI 规划失败 / 不支持 JSON 时才回退到旧规则
+                shouldAutoWebSearch(q, notes, inbox, atts.isNotEmpty()) ->
+                    listOfNotNull(extractWebQuery(q, force = true)?.takeIf { it.isNotBlank() })
+                else -> emptyList()
+            }
+            val webResults = if (webQueries.isNotEmpty()) WebSearch.searchMany(webQueries) else emptyList()
+            val webQuery = webQueries.takeIf { it.isNotEmpty() }?.joinToString("、")
             val baseSystem = "你是 cataimd 的笔记助手，也是一个知识丰富的大模型。回答规则：\n" +
                 "1. 用户的问题如果在「笔记（文档）」里能找到答案，优先按文档回答，不要与文档冲突，并说明这是笔记里的内容。\n" +
                 "2. 【硬性要求】文档里没有的内容，你必须直接用你自己训练时学到的知识来回答，就像正常的大模型助手一样。禁止因为「文档里没有」就说「不知道」「无法回答」「不要编造」；只有当你对这个知识点确实完全不了解时，才可以说不知道。\n" +
@@ -412,7 +420,6 @@ fun AiTab(
                 "4. 来源：如果本次提供了「来源编号」，在用到某来源的句子末尾标注 [N1] / [I1] / [W1] / [F1]；只使用真实存在且确实用到的编号，不要编造。若依据你自己的训练知识回答，请标注 [K]。App 会在回答末尾展示来源，正文里不要另写来源清单。\n" +
                 "笔记的名称和分类都在上下文的「笔记目录」里，提到某篇笔记时请写出它的名称。"
             val inboxSystem = "你在帮用户整理「中转站」里还没成型的设想。正式笔记是已确定的设定，只作依据和约束；中转站内容是草稿。请先梳理、指出与正式设定的冲突，只给 2–3 个方向，不要直接改写正文，除非用户要求。"
-            val customPrompt = Prefs.getAiCustomPrompt(context).trim()
             val system = (if (aiScope.inboxScope) baseSystem + "\n\n" + inboxSystem else baseSystem) +
                 (if (!webSearchEnabled) {
                     "\n\n用户当前关闭了自动联网。不要声称已联网搜索，也不要引用网络结果；只使用笔记和自身知识回答。"
@@ -467,7 +474,7 @@ fun AiTab(
                 }
                 if (webQuery != null) {
                     if (webResults.isNotEmpty()) {
-                        append("用户要求联网搜索，搜索词是「").append(webQuery).append("」，以下是网络上找到的内容：\n")
+                        append("本次已联网搜索，搜索词是「").append(webQuery).append("」，以下是网络上找到的内容：\n")
                         webResults.forEachIndexed { i, r ->
                             append(i + 1).append(". ").append(r.title).append("\n")
                             if (r.url.isNotBlank()) append("   链接：").append(r.url).append("\n")
@@ -481,7 +488,7 @@ fun AiTab(
                 }
                 append("请回答：").append(ask)
             }
-            val result = AiClient.chat(AiClient.currentConfig(context), system, user, encoded)
+            val result = AiClient.chat(aiConfig, system, user, encoded)
             val answer = result.getOrNull()
             if (answer != null) {
                 val (clean, sources) = applyAiCitations(answer, citationCtx)
@@ -538,12 +545,12 @@ fun AiTab(
             )
         }
     }
-    // 输入条左边 + 的展开菜单：联网开关放在这里，默认“自动”。
+    // 输入条左边 + 的展开菜单：联网开关放在这里，默认由 AI 决定是否搜索。
     val attachItems = remember(webSearchEnabled, fullscreenInput) {
         buildList {
             add(
                 MochiItem(
-                    if (webSearchEnabled) "联网搜索：自动" else "联网搜索：已关闭",
+                    if (webSearchEnabled) "联网搜索：由 AI 决定" else "联网搜索：已关闭",
                     checked = webSearchEnabled,
                     icon = { MochiLucideIcon("globe", tint = it) },
                     onClick = {
