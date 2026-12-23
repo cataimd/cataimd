@@ -49,6 +49,7 @@ import ui.feice.mochi.basic.MochiDropdownDefaults
 import ui.feice.mochi.basic.MochiItem
 import ui.feice.mochi.basic.MochiListTextFieldRow
 import ui.feice.mochi.basic.MochiSegmentedControl
+import ui.feice.mochi.basic.MochiTextField
 import ui.feice.mochi.basic.MochiToastState
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.icons.MochiLucideIcon
@@ -61,8 +62,8 @@ import ui.feice.mochi.navigation.MochiNavigator
 import ui.feice.mochi.navigation.MochiTabScaffoldDefaults
 import ui.feice.mochi.theme.MochiTheme
 
-/** 设置页的三种展示：主菜单，以及从主菜单进入的两个二级页。 */
-enum class SettingsPage { Main, Appearance, CloudBackup }
+/** 设置页的展示：主菜单，以及从主菜单进入的二级页。 */
+enum class SettingsPage { Main, Appearance, CloudBackup, AiPrompt }
 
 @Composable
 fun SettingsScreen(
@@ -261,6 +262,7 @@ fun SettingsScreen(
         SettingsPage.Main -> "设置"
         SettingsPage.Appearance -> "外观与界面"
         SettingsPage.CloudBackup -> "云备份"
+        SettingsPage.AiPrompt -> "自定义提示词"
     }
     MochiCompactTitleScaffold(
         title = pageTitle,
@@ -269,7 +271,7 @@ fun SettingsScreen(
         } else {
             { MochiBackButton(onClick = { nav.pop() }) }
         },
-        actions = if (page == SettingsPage.Main) {
+        actions = if (page == SettingsPage.Main || page == SettingsPage.AiPrompt) {
             {
                 MochiBarButton("保存", onClick = {
                     persist()
@@ -398,6 +400,42 @@ fun SettingsScreen(
                 )
             }
 
+        } else if (page == SettingsPage.AiPrompt) {
+            MochiListSection(header = "AI 问答附加要求") {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = MochiListDefaults.TextRowPadding)
+                        .padding(vertical = 12.dp),
+                ) {
+                    Text(
+                        "会追加到 AI 问答的默认提示词后面，只影响 AI 对话；语音识别、AI 搜索、任务拆解等专用功能不受影响。留空即使用默认提示词。",
+                        style = MochiTheme.textStyles.subhead,
+                        color = MochiTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    MochiTextField(
+                        value = draft.customPrompt,
+                        onValueChange = { draft.customPrompt = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = "例如：回答先给结论，尽量简洁；不确定时直说。",
+                        singleLine = false,
+                        maxLines = 8,
+                    )
+                }
+                MochiListRow(
+                    title = "恢复默认提示词",
+                    subtitle = "清空自定义内容，立即恢复内置默认提示词",
+                    leading = { MochiLucideIcon("rotate-ccw") },
+                    enabled = draft.customPrompt.isNotBlank(),
+                    onClick = {
+                        draft.customPrompt = ""
+                        Prefs.setAiCustomPrompt(context, "")
+                        toast.show("已恢复默认提示词")
+                    },
+                )
+            }
+
         } else {
             MochiListSection {
                 MochiListRow(
@@ -509,6 +547,17 @@ fun SettingsScreen(
                         )
                     }
                 }
+                MochiListRow(
+                    title = "自定义提示词",
+                    subtitle = if (draft.customPrompt.isBlank()) {
+                        "使用默认提示词；仅用于 AI 问答"
+                    } else {
+                        "已自定义；仅用于 AI 问答"
+                    },
+                    leading = { MochiLucideIcon("pencil") },
+                    chevron = true,
+                    onClick = { nav.push("ai-prompt") },
+                )
             }
 
             MochiListSection(header = "语音") {

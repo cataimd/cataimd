@@ -122,12 +122,14 @@ class AiSettingsDraft(context: android.content.Context) {
     var baseUrl by mutableStateOf(Prefs.getAiBaseUrl(context))
     var apiKey by mutableStateOf(Prefs.getAiKey(context))
     var model by mutableStateOf(Prefs.getAiModel(context))
+    var customPrompt by mutableStateOf(Prefs.getAiCustomPrompt(context))
 
     fun persist(context: android.content.Context) {
         Prefs.setAiProvider(context, provider)
         Prefs.setAiBaseUrl(context, AiClient.clean(baseUrl))
         Prefs.setAiKey(context, AiClient.clean(apiKey))
         Prefs.setAiModel(context, AiClient.clean(model))
+        Prefs.setAiCustomPrompt(context, customPrompt.trim())
     }
 }
 
@@ -278,6 +280,11 @@ fun CatNoteApp(sharedDoc: SharedDoc? = null, onSharedHandled: () -> Unit = {}) {
                         nav, toast, editorTarget, aiDraft,
                         uiFontScale, homeTree, bottomNavLabelMode,
                         page = SettingsPage.CloudBackup,
+                    )
+                    "ai-prompt" -> SettingsScreen(
+                        nav, toast, editorTarget, aiDraft,
+                        uiFontScale, homeTree, bottomNavLabelMode,
+                        page = SettingsPage.AiPrompt,
                     )
                 }
             }

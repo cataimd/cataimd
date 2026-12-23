@@ -412,12 +412,18 @@ fun AiTab(
                 "4. 来源：如果本次提供了「来源编号」，在用到某来源的句子末尾标注 [N1] / [I1] / [W1] / [F1]；只使用真实存在且确实用到的编号，不要编造。若依据你自己的训练知识回答，请标注 [K]。App 会在回答末尾展示来源，正文里不要另写来源清单。\n" +
                 "笔记的名称和分类都在上下文的「笔记目录」里，提到某篇笔记时请写出它的名称。"
             val inboxSystem = "你在帮用户整理「中转站」里还没成型的设想。正式笔记是已确定的设定，只作依据和约束；中转站内容是草稿。请先梳理、指出与正式设定的冲突，只给 2–3 个方向，不要直接改写正文，除非用户要求。"
+            val customPrompt = Prefs.getAiCustomPrompt(context).trim()
             val system = (if (aiScope.inboxScope) baseSystem + "\n\n" + inboxSystem else baseSystem) +
-                if (!webSearchEnabled) {
+                (if (!webSearchEnabled) {
                     "\n\n用户当前关闭了自动联网。不要声称已联网搜索，也不要引用网络结果；只使用笔记和自身知识回答。"
                 } else {
                     ""
-                }
+                }) +
+                (if (customPrompt.isNotBlank()) {
+                    "\n\n【用户自定义提示词】\n以下要求是用户为助手设置的附加要求，请在不违背以上回答规则和来源标注要求的前提下尽量遵守：\n" + customPrompt
+                } else {
+                    ""
+                })
             val ask = q.ifBlank { "请看看这些附件，说明里面有什么、要点是什么。" }
 
             // 附件准备放 IO 线程：图片转 base64，文件读文本内容

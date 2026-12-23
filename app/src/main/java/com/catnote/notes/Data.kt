@@ -78,6 +78,11 @@ object Prefs {
     fun getAiModel(ctx: Context): String = sp(ctx).getString("ai_model", "") ?: ""
     fun setAiModel(ctx: Context, v: String) = sp(ctx).edit().putString("ai_model", v).apply()
 
+    /** 用户给 AI 问答追加的自定义提示词；留空表示使用内置默认提示词。 */
+    fun getAiCustomPrompt(ctx: Context): String = sp(ctx).getString("ai_custom_prompt", "") ?: ""
+    fun setAiCustomPrompt(ctx: Context, v: String) =
+        sp(ctx).edit().putString("ai_custom_prompt", v).apply()
+
     /** 最近一次搜索关键词：点进笔记时用它高亮正文里的匹配位置。 */
     private fun searchHighlightKey(ctx: Context): String = ProjectScope.prefKey(ctx, "search_highlight")
     fun getSearchHighlight(ctx: Context): String? = sp(ctx).getString(searchHighlightKey(ctx), null)
