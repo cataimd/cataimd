@@ -10,6 +10,8 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /** 消息里附带的一个附件。kind: "image"（图片）/ "file"（文件），path 是应用私有目录里的本地文件。 */
 data class ChatAttachment(
@@ -60,7 +62,32 @@ object ChatStore {
             .sortedByDescending { it.updatedAt }
 
     fun save(ctx: Context, s: ChatSession) {
-        runCatching { file(ctx, s.id).writeText(toJson(s)) }
+        runCatching {
+            val target = file(ctx, s.id)
+            val temp = File(target.parentFile, "${target.name}.tmp")
+            val json = toJson(s)
+            temp.writeText(json)
+            // 先写临时文件再原子替换，避免写到一半被杀进程时把整段历史截成坏 JSON
+            try {
+                Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (e: Exception) {
+                try {
+                    Files.move(
+                        temp.toPath(),
+                        target.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                } catch (e2: Exception) {
+                    target.writeText(json)
+                    temp.delete()
+                }
+            }
+        }
     }
 
     fun delete(ctx: Context, id: String) {

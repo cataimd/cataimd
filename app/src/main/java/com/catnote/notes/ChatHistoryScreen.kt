@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -63,6 +64,10 @@ fun ChatHistoryScreen(
     var refresh by remember { mutableIntStateOf(0) }
     val sessions by produceState(emptyList<ChatSession>(), refresh) {
         value = withContext(Dispatchers.IO) { ChatStore.list(context) }
+    }
+    // 从 AI 页再次进入历史页时重新读盘，别让上一次进入时缓存的空列表留在界面上
+    LaunchedEffect(nav.current) {
+        if (nav.current == "chat-history") refresh++
     }
     var query by remember { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<ChatSession?>(null) }

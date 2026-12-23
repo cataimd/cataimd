@@ -181,11 +181,26 @@ fun AiTab(
     var showNoteSavePicker by remember { mutableStateOf(false) }
     // 当前对话：sessionId 为 null 表示还没落盘的新对话
     var sessionId by rememberSaveable { mutableStateOf<String?>(null) }
+    // 切换对话时递增；旧请求的迟到结果不能写进新对话
+    var chatEpoch by remember { mutableStateOf(0) }
     val messages = remember { mutableStateListOf<ChatMessage>() }
     val listState = rememberLazyListState()
     // 待发送的附件（图片 / 文件，都是复制进应用私有目录后的本地文件）
     val pendingAttachments = remember { mutableStateListOf<ChatAttachment>() }
     var attachOpen by remember { mutableStateOf(false) }
+
+    /** 保存当前会话；切换新对话 / 打开历史对话前先同步落盘，避免状态被覆盖前还没写文件。 */
+    fun persistCurrentChat() {
+        if (messages.isEmpty()) return
+        val id = sessionId ?: ChatStore.newId().also { sessionId = it }
+        val firstUser = messages.firstOrNull { it.role == "user" }
+        val title = firstUser?.text?.replace('\n', ' ')?.trim()?.take(20)?.takeIf { it.isNotBlank() }
+            ?: if (firstUser != null) "图片提问" else "新对话"
+        ChatStore.save(
+            context,
+            ChatSession(id, title, System.currentTimeMillis(), messages.toMutableList()),
+        )
+    }
 
     // 从系统相册选图：选完在后台压缩存盘，再挂到输入坞上
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -228,6 +243,9 @@ fun AiTab(
         openChatSessionId.value = null
         val s = withContext(Dispatchers.IO) { ChatStore.list(context).firstOrNull { it.id == id } }
         if (s != null) {
+            persistCurrentChat()
+            chatEpoch++
+            loading = false
             sessionId = s.id
             messages.clear()
             messages.addAll(s.messages)
@@ -237,14 +255,7 @@ fun AiTab(
     // 对话有内容就自动存盘（标题取首条提问前 20 字）
     LaunchedEffect(messages.size) {
         if (messages.isEmpty()) return@LaunchedEffect
-        val id = sessionId ?: ChatStore.newId().also { sessionId = it }
-        val firstUser = messages.firstOrNull { it.role == "user" }
-        val title = firstUser?.text?.replace('\n', ' ')?.trim()?.take(20)?.takeIf { it.isNotBlank() }
-            ?: if (firstUser != null) "图片提问" else "新对话"
-        ChatStore.save(
-            context,
-            ChatSession(id, title, System.currentTimeMillis(), messages.toMutableList()),
-        )
+        persistCurrentChat()
     }
 
     // 新消息到来时滚到最新一条（正向列表，最新在底部）
@@ -253,6 +264,9 @@ fun AiTab(
     }
 
     fun newChat() {
+        persistCurrentChat()
+        chatEpoch++
+        loading = false
         messages.clear()
         sessionId = null
         input = ""
@@ -378,7 +392,9 @@ fun AiTab(
         input = ""
         pendingAttachments.clear()
         attachOpen = false
+        val epoch = chatEpoch
         messages.add(ChatMessage("user", q, attachments = atts))
+        persistCurrentChat()
         loading = true
         scope.launch {
             val notes = authorizedNotes(context, aiScope)
@@ -490,6 +506,7 @@ fun AiTab(
                 append("请回答：").append(ask)
             }
             val result = AiClient.chatRetry(aiConfig, system, user, encoded)
+            if (epoch != chatEpoch) return@launch
             val answer = result.getOrNull()
             if (answer != null) {
                 val (clean, sources) = applyAiCitations(answer, citationCtx)
@@ -502,6 +519,7 @@ fun AiTab(
                         webQuery = webQuery,
                     ),
                 )
+                persistCurrentChat()
             } else {
                 val e = result.exceptionOrNull()
                 val msg = e?.message ?: e?.javaClass?.simpleName ?: "未知错误"
@@ -518,8 +536,9 @@ fun AiTab(
                     else -> "请求失败：$msg"
                 }
                 messages.add(ChatMessage("assistant", text))
+                persistCurrentChat()
             }
-            loading = false
+            if (epoch == chatEpoch) loading = false
         }
     }
 
