@@ -397,7 +397,8 @@ fun AiTab(
             val customPrompt = Prefs.getAiCustomPrompt(context).trim()
             // 联网权限由用户开关决定；开启后由 AI 自己判断要不要搜、搜什么、可以搜多条。
             val aiConfig = AiClient.currentConfig(context)
-            val searchPlanResult = if (webSearchEnabled && q.isNotBlank()) {
+            val explicitSearch = webSearchEnabled && q.isNotBlank() && asksWebSearch(q)
+            val searchPlanResult = if (webSearchEnabled && q.isNotBlank() && !explicitSearch) {
                 planWebSearch(aiConfig, q, ctx, atts.isNotEmpty(), customPrompt)
             } else {
                 null
@@ -405,11 +406,11 @@ fun AiTab(
             val plannedQueries = searchPlanResult?.getOrNull()?.queries
             val webQueries: List<String> = when {
                 !webSearchEnabled || q.isBlank() -> emptyList()
+                // 明确说“搜一下 / 查一下”时用户已经做了选择，直接搜完整问题，省掉一轮 AI 规划请求
+                explicitSearch -> listOf(q.trim())
                 plannedQueries != null -> plannedQueries
-                // AI 规划失败 / 不支持 JSON 时才回退到旧规则
-                shouldAutoWebSearch(q, notes, inbox, atts.isNotEmpty()) ->
-                    listOfNotNull(extractWebQuery(q, force = true)?.takeIf { it.isNotBlank() })
-                else -> emptyList()
+                // AI 规划失败 / 不支持 JSON 时也别放弃，直接用完整问题搜一次
+                else -> listOf(q.trim())
             }
             val webResults = if (webQueries.isNotEmpty()) WebSearch.searchMany(webQueries) else emptyList()
             val webQuery = webQueries.takeIf { it.isNotEmpty() }?.joinToString("、")
@@ -488,7 +489,7 @@ fun AiTab(
                 }
                 append("请回答：").append(ask)
             }
-            val result = AiClient.chat(aiConfig, system, user, encoded)
+            val result = AiClient.chatRetry(aiConfig, system, user, encoded)
             val answer = result.getOrNull()
             if (answer != null) {
                 val (clean, sources) = applyAiCitations(answer, citationCtx)

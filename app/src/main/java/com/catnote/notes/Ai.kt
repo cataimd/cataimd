@@ -16,11 +16,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -139,6 +141,8 @@ object AiClient {
                 conn.doOutput = true
                 conn.setRequestProperty("Content-Type", "application/json")
                 conn.setRequestProperty("Authorization", "Bearer ${clean(config.apiKey)}")
+                // 搜索后再发 AI 请求时，服务端可能已经回收长连接；复用旧连接会报 Software caused connection abort
+                conn.setRequestProperty("Connection", "close")
 
                 // 纯文本走字符串 content；带图时按 OpenAI 多模态格式拼 content 数组
                 val userMessage = JSONObject().put("role", "user")
@@ -189,6 +193,19 @@ object AiClient {
             }
         }
 
+    /** 网络连接被服务端中途断开时重试一次；HTTP 业务错误不重试。 */
+    suspend fun chatRetry(
+        config: Config,
+        system: String,
+        user: String,
+        images: List<AiImage> = emptyList(),
+    ): Result<String> {
+        val first = chat(config, system, user, images)
+        if (first.isSuccess || first.exceptionOrNull() !is IOException) return first
+        delay(350)
+        return chat(config, system, user, images)
+    }
+
     /** 去掉所有空白（含全角空格、换行）：手输或粘贴地址/Key 时混进的空格会让主机名直接非法。 */
     fun clean(s: String): String = s.replace(Regex("[\\s　]+"), "")
 
@@ -227,6 +244,7 @@ object AiClient {
                 conn.connectTimeout = 15_000
                 conn.readTimeout = 30_000
                 conn.setRequestProperty("Authorization", "Bearer ${clean(apiKey)}")
+                conn.setRequestProperty("Connection", "close")
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                 val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
@@ -429,86 +447,16 @@ private val WEB_TRIGGERS = listOf(
     "百度一下", "谷歌一下",
 )
 
-/** 明显的联网信号：AI 规划失败时作为旧规则的回退判断。 */
-private val WEB_SIGNALS = listOf(
-    "各国", "其他国家", "别的国家", "世界上", "现实中", "现实世界",
-    "新闻", "最新消息", "国际上", "真实世界", "外国", "国外", "全世界",
-    "天气", "气温", "股价", "汇率", "比分", "赛程", "路况", "限行", "上映", "票价", "发布会", "实时",
-)
-
-fun wantsWebSearch(q: String): Boolean =
-    WEB_TRIGGERS.any { q.contains(it) } || WEB_SIGNALS.any { q.contains(it) }
-
-private val AUTO_WEB_CHAT_ONLY = setOf(
-    "你好", "你好吗", "您好", "嗨", "hi", "hello", "在吗", "在干嘛", "吃了吗", "睡了吗",
-    "谢谢", "多谢", "谢了", "早上好", "下午好", "晚上好", "晚安", "再见", "拜拜", "好的", "嗯", "哈哈",
-    "你是谁", "你叫什么", "你能做什么", "你可以做什么", "你会什么",
-)
-
-private val AUTO_WEB_NO_SEARCH_HINTS = listOf(
-    "帮我写", "写一篇", "写一首", "写个", "写一段", "生成", "续写", "改写", "润色", "翻译",
-    "总结", "列个", "列一个", "起名", "取个名", "取个名字", "做个计划", "帮我整理", "整理一下",
-)
-
-private val AUTO_WEB_STOP_WORDS = listOf(
-    "什么时候", "什么", "怎么样", "怎么", "为什么", "如何", "多少", "几点", "几号", "哪个", "哪里", "哪些",
-    "请问", "帮我", "告诉我", "一下", "可以", "能否", "是否", "有没有", "是不是", "知道", "介绍", "解释",
-    "一个", "这个", "那个", "哪种", "何时", "何地", "为何", "到底",
-    "她", "他", "它", "我", "你", "们", "这", "那", "的", "了", "吗", "呢", "啊", "呀", "吧",
-    "是", "在", "有", "和", "与", "及", "就", "也", "都", "很", "最", "还", "给", "请", "能", "会", "要", "想", "说", "问",
-)
-
-/**
- * 旧的自动联网判断：只在 AI 搜索规划调用失败、或模型不支持 JSON 规划时作为回退。
- * 正常联网由 AI 自己决定是否搜索、搜索什么。
- */
-internal fun shouldAutoWebSearch(
-    query: String,
-    notes: List<AiNote>,
-    inbox: List<AiNote>,
-    hasAttachments: Boolean,
-): Boolean {
-    val q = query.trim()
-    if (q.isBlank()) return false
-    if (wantsWebSearch(q)) return true
-    if (hasAttachments) return false
-    val normalized = q.trim { !it.isLetterOrDigit() }.lowercase()
-    if (normalized in AUTO_WEB_CHAT_ONLY) return false
-    if (AUTO_WEB_NO_SEARCH_HINTS.any { q.contains(it) }) return false
-
-    var cleaned = q.lowercase()
-    AUTO_WEB_STOP_WORDS.sortedByDescending { it.length }.forEach { cleaned = cleaned.replace(it, "") }
-    cleaned = cleaned.filter { it.isLetterOrDigit() }
-    if (cleaned.length < 2) return false
-
-    val corpus = buildString {
-        notes.forEach { append(it.title).append('\n').append(it.content).append('\n') }
-        inbox.forEach { append(it.title).append('\n').append(it.content).append('\n') }
-    }
-    if (corpus.isBlank()) return true
-
-    val grams = cleaned.windowed(2).distinct()
-    if (grams.isEmpty()) return false
-    val lowerCorpus = corpus.lowercase()
-    val hit = grams.count { lowerCorpus.contains(it) }
-    return hit.toDouble() / grams.size < 0.30
-}
-
-/**
- * 取出联网搜索的搜索词：直接使用用户的完整提问，不再剥离句子。
- * 之前按指令词清理时可能只剩一两个字，导致网页搜索看起来只搜了第一个字。
- */
-fun extractWebQuery(q: String, force: Boolean = false): String? {
-    if (!force && !wantsWebSearch(q)) return null
-    return q.trim().takeIf { it.isNotBlank() }
-}
+/** 用户明确要求搜索 / 查资料；命中时直接搜索完整问题，跳过 AI 搜索规划。 */
+fun asksWebSearch(q: String): Boolean = WEB_TRIGGERS.any { q.contains(it) }
 
 private val WEB_SEARCH_PLANNER_SYSTEM = """
 你是 cataimd 的联网搜索规划器。只决定是否需要联网、应该搜什么，不回答用户。
 需要联网：
 1. 用户明确说“搜索 / 查一下 / 联网 / 帮我找资料”等；
 2. 问题涉及现实世界、最新消息、实时数据、人物 / 机构 / 产品 / 作品 / 事件，或需要外部信息核实；
-3. 笔记上下文不足，或用户想了解笔记之外的内容；
+3. 笔记上下文不足，或用户想了解笔记之外的内容；如果问题在讨论虚构设定，
+   但需要对照现实中的法律、政策、新闻、产品、人物、事件或任何最新事实，也要联网核实；
 4. 用户要求“多搜一些 / 大范围搜索 / 多找几个角度”。
 不需要联网：纯闲聊、常识问答、算术、翻译 / 改写 / 润色 / 总结用户已有文字、只基于给定笔记的整理。
 需要联网时：
@@ -549,7 +497,7 @@ internal suspend fun planWebSearch(
         }
         append("【用户最新问题】\n").append(q)
     }
-    return AiClient.chat(config, WEB_SEARCH_PLANNER_SYSTEM, plannerUser).mapCatching { text ->
+    return AiClient.chatRetry(config, WEB_SEARCH_PLANNER_SYSTEM, plannerUser).mapCatching { text ->
         val start = text.indexOf('{')
         val end = text.lastIndexOf('}')
         if (start < 0 || end <= start) error("联网规划没有返回 JSON")
@@ -662,6 +610,7 @@ object WebSearch {
         conn.requestMethod = "GET"
         conn.connectTimeout = 6_000
         conn.readTimeout = 10_000
+        conn.setRequestProperty("Connection", "close")
         conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36")
         conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9")
         val code = conn.responseCode
@@ -691,6 +640,7 @@ object WebSearch {
         conn.requestMethod = "GET"
         conn.connectTimeout = 6_000
         conn.readTimeout = 10_000
+        conn.setRequestProperty("Connection", "close")
         conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36")
         conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9")
         val code = conn.responseCode
@@ -757,6 +707,7 @@ object WebSearch {
         conn.requestMethod = "GET"
         conn.connectTimeout = 6_000
         conn.readTimeout = 10_000
+        conn.setRequestProperty("Connection", "close")
         conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36")
         conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9")
         val code = conn.responseCode
