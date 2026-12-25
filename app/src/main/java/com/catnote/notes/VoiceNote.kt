@@ -262,6 +262,7 @@ internal object VoiceRecognition {
             val durationMs = pcm.size * 1000 / 32000
             when (mode) {
                 VoiceMode.OFFLINE -> VoiceApi.transcribeOfflineTranscript(context, pcm)
+                VoiceMode.XASR -> VoiceApi.transcribeOfflineTranscript(context, pcm, xAsr = true)
                 VoiceMode.AI -> transcribeParts(context, pcm, durationMs) { part ->
                     VoiceApi.transcribeOnline(context, part.pcm)
                 }

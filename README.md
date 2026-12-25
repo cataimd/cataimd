@@ -62,6 +62,7 @@ cataimd（原名 CatNote）是一款 Android 本地优先的 Markdown 笔记应�
 - 字幕识别方式可在「设置 → 语音笔记」里选择：
   - AI 语音：使用自己配置的语音服务，可单独设置 AI 语音服务商；
   - 离线 SenseVoice：在本机离线生成字幕（需下载 SenseVoice Small 模型，约 239MB，由 sherpa-onnx 提供离线推理）；
+  - 离线 X-ASR：中英双语、自动标点，需下载 X-ASR int8 模型（约 176MB）；支持在设置里点击下载，也支持导入提前准备好的 X-ASR 离线 zip 包；
   - 系统语音：使用系统自带的语音识别，需要 Android 13+。
 - 停止录音后可以逐句修改字幕；语音字幕会进入全局搜索和 AI 检索范围。
 - 已配置 AI 时可以把语音转写整理成清晰的 Markdown 笔记。
@@ -145,7 +146,7 @@ cataimd（原名 CatNote）是一款 Android 本地优先的 Markdown 笔记应�
 | UI | Jetpack Compose，mochi-compose 组件库 |
 | 存储 | Android SAF + DocumentFile，直接读写 `.md` |
 | Markdown | 手写块级和行内解析渲染（含高亮、表格、思维导图、待办子项） |
-| 语音 | 系统语音识别 / OpenAI 兼容语音接口 / 离线 SenseVoice（sherpa-onnx） |
+| 语音 | 系统语音识别 / OpenAI 兼容语音接口 / 离线 SenseVoice / 离线 X-ASR（sherpa-onnx） |
 | 小组件 | Android AppWidget（RemoteViews） |
 | 主题 | 纯灰阶黑白配色（浅色白底黑字，深色黑底白字） |
 | 其他依赖 | kotlinx.collections.immutable、Android DocumentFile |

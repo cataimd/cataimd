@@ -563,7 +563,7 @@ fun SettingsScreen(
             MochiListSection(header = "语音") {
                 MochiListRow(
                     title = "语音笔记",
-                    subtitle = "录音、字幕和 AI 整理，支持系统语音、AI 语音和离线 SenseVoice",
+                    subtitle = "录音、字幕和 AI 整理，支持系统语音、AI 语音、离线 SenseVoice 和 X-ASR",
                     value = voiceModeLabel,
                     leading = { MochiLucideIcon("mic") },
                     chevron = true,

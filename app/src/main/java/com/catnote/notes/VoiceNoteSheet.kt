@@ -174,6 +174,13 @@ private class VoiceSession(
                     startAudio()
                 }
             }
+            VoiceMode.XASR -> {
+                if (!XAsrModelStore.isReady(context)) {
+                    fail("X-ASR 离线模型还没下载。请到「设置 → 语音」下载或导入离线包")
+                } else {
+                    startAudio()
+                }
+            }
         }
     }
 
@@ -490,6 +497,7 @@ internal fun VoiceNoteSheet(
             val modeDetail = when (session.mode) {
                 VoiceMode.AI -> "AI 语音 · ${voicePresetById(VoicePrefs.providerId(context)).name}"
                 VoiceMode.OFFLINE -> "离线 SenseVoice · 本机识别"
+                VoiceMode.XASR -> "离线 X-ASR · 本机识别"
                 VoiceMode.SYSTEM -> "系统语音 · 录完交给系统识别"
             }
 

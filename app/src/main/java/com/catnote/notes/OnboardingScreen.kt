@@ -60,7 +60,7 @@ private val onboardingPages = listOf(
     OnboardingPage(
         icon = "mic",
         title = "语音笔记",
-        body = "录音始终会保留本地音频；字幕可选 AI、离线 SenseVoice 或系统语音。停止后可以逐句修改字幕，后台录音会显示通知和实时动态，字幕也会进入全局搜索和 AI 检索。系统语音需 Android 13+。",
+        body = "录音始终会保留本地音频；字幕可选 AI、离线 SenseVoice、离线 X-ASR 或系统语音。停止后可以逐句修改字幕，后台录音会显示通知和实时动态，字幕也会进入全局搜索和 AI 检索。系统语音需 Android 13+。",
     ),
     OnboardingPage(
         icon = "list-checks",

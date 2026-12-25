@@ -5,6 +5,7 @@ import android.content.Intent
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
@@ -22,6 +23,7 @@ import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
+import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +35,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -41,6 +44,7 @@ import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
+import java.util.zip.ZipInputStream
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.sqrt
@@ -48,6 +52,7 @@ import kotlin.math.sqrt
 enum class VoiceMode(val storage: String, val label: String) {
     AI("ai", "AI 语音"),
     OFFLINE("offline", "离线 SenseVoice"),
+    XASR("xasr", "离线 X-ASR"),
     SYSTEM("system", "系统语音"),
     ;
 
@@ -270,26 +275,57 @@ internal object VoiceApi {
         }
     }
 
-    suspend fun transcribeOfflineTranscript(context: Context, pcm: ByteArray): VoiceTranscript = withContext(Dispatchers.IO) {
-        if (!VoiceModelStore.isReady(context)) throw VoiceException("离线模型还没下载，请到「设置 → 语音」下载")
-        val dir = VoiceModelStore.dir(context)
+    suspend fun transcribeOfflineTranscript(
+        context: Context,
+        pcm: ByteArray,
+        xAsr: Boolean = false,
+    ): VoiceTranscript = withContext(Dispatchers.IO) {
+        if (xAsr) {
+            if (!XAsrModelStore.isReady(context)) {
+                throw VoiceException("X-ASR 离线模型还没下载，请到「设置 → 语音」下载或导入离线包")
+            }
+        } else if (!VoiceModelStore.isReady(context)) {
+            throw VoiceException("离线模型还没下载，请到「设置 → 语音」下载")
+        }
         val samples = VoiceAudio.samples(pcm)
-        val config = OfflineRecognizerConfig(
-            featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
-            modelConfig = OfflineModelConfig(
-                senseVoice = OfflineSenseVoiceModelConfig(
-                    model = File(dir, VoiceModelStore.MODEL_FILE).absolutePath,
-                    language = "",
-                    useInverseTextNormalization = true,
+        val config = if (xAsr) {
+            val dir = XAsrModelStore.dir(context)
+            OfflineRecognizerConfig(
+                featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
+                modelConfig = OfflineModelConfig(
+                    transducer = OfflineTransducerModelConfig(
+                        encoder = File(dir, XAsrModelStore.ENCODER_FILE).absolutePath,
+                        decoder = File(dir, XAsrModelStore.DECODER_FILE).absolutePath,
+                        joiner = File(dir, XAsrModelStore.JOINER_FILE).absolutePath,
+                    ),
+                    tokens = File(dir, XAsrModelStore.TOKENS_FILE).absolutePath,
+                    numThreads = 2,
+                    provider = "cpu",
                 ),
-                tokens = File(dir, VoiceModelStore.TOKENS_FILE).absolutePath,
-                numThreads = 2,
-                provider = "cpu",
-            ),
-            decodingMethod = "greedy_search",
-        )
+                decodingMethod = "greedy_search",
+            )
+        } else {
+            val dir = VoiceModelStore.dir(context)
+            OfflineRecognizerConfig(
+                featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
+                modelConfig = OfflineModelConfig(
+                    senseVoice = OfflineSenseVoiceModelConfig(
+                        model = File(dir, VoiceModelStore.MODEL_FILE).absolutePath,
+                        language = "",
+                        useInverseTextNormalization = true,
+                    ),
+                    tokens = File(dir, VoiceModelStore.TOKENS_FILE).absolutePath,
+                    numThreads = 2,
+                    provider = "cpu",
+                ),
+                decodingMethod = "greedy_search",
+            )
+        }
         val recognizer = runCatching { OfflineRecognizer(config = config) }
-            .getOrElse { throw VoiceException("离线语音模型加载失败：${it.message?.take(80) ?: "未知错误"}") }
+            .getOrElse {
+                val label = if (xAsr) "X-ASR" else "SenseVoice"
+                throw VoiceException("离线 $label 模型加载失败：${it.message?.take(80) ?: "未知错误"}")
+            }
         val stream = recognizer.createStream()
         try {
             stream.acceptWaveform(samples, sampleRate = 16000)
@@ -497,7 +533,7 @@ object VoiceModelStore {
         }
     }
 
-    private fun downloadFile(
+    internal fun downloadFile(
         context: Context,
         name: String,
         urls: List<String>,
@@ -515,6 +551,7 @@ object VoiceModelStore {
                     connectTimeout = 20_000
                     readTimeout = 120_000
                     setRequestProperty("User-Agent", "cataimd")
+                    setRequestProperty("Referer", "https://hf-mirror.com/")
                 }
                 conn.connect()
                 val code = conn.responseCode
@@ -551,6 +588,164 @@ object VoiceModelStore {
             }
         }
         throw VoiceException("下载失败：${lastError?.message?.take(80) ?: "网络错误"}")
+    }
+}
+
+/** X-ASR 离线模型：sherpa-onnx Zipformer transducer，int8，中英双语带标点。 */
+object XAsrModelStore {
+    const val ENCODER_FILE = "encoder-epoch-99-avg-1.int8.onnx"
+    const val DECODER_FILE = "decoder-epoch-99-avg-1.onnx"
+    const val JOINER_FILE = "joiner-epoch-99-avg-1.int8.onnx"
+    const val TOKENS_FILE = "tokens.txt"
+
+    private const val MODEL_NAME = "sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03"
+    private const val HF_REPO = "csukuangfj2/$MODEL_NAME"
+
+    private data class ModelFile(val name: String, val expectedBytes: Long)
+
+    private val FILES = listOf(
+        ModelFile(ENCODER_FILE, 161_744_450L),
+        ModelFile(DECODER_FILE, 11_309_084L),
+        ModelFile(JOINER_FILE, 2_581_422L),
+        ModelFile(TOKENS_FILE, 58_806L),
+    )
+
+    private fun urls(name: String): List<String> = listOf(
+        "https://hf-mirror.com/$HF_REPO/resolve/main/$name?download=true",
+        "https://hf-mirror.com/$HF_REPO/resolve/main/$name",
+        "https://huggingface.co/$HF_REPO/resolve/main/$name?download=true",
+    )
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    var downloading by mutableStateOf(false)
+        private set
+    var importing by mutableStateOf(false)
+        private set
+    var progress by mutableFloatStateOf(0f)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+    var revision by mutableIntStateOf(0)
+        private set
+
+    fun dir(context: Context): File = File(context.noBackupFilesDir, "voice/xasr")
+
+    private fun isReadyDir(dir: File): Boolean =
+        FILES.all { File(dir, it.name).length() >= it.expectedBytes * 95 / 100 }
+
+    fun isReady(context: Context): Boolean = isReadyDir(dir(context))
+
+    fun startDownload(context: Context) {
+        if (downloading || isReady(context)) return
+        val appContext = context.applicationContext
+        downloading = true
+        importing = false
+        progress = 0f
+        error = null
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val d = dir(appContext)
+                    d.mkdirs()
+                    val totalBytes = FILES.sumOf { it.expectedBytes }
+                    var done = 0L
+                    for (file in FILES) {
+                        VoiceModelStore.downloadFile(appContext, file.name, urls(file.name), d) { p ->
+                            val value = ((done + (file.expectedBytes.toDouble() * p).toLong()).toDouble() /
+                                totalBytes.toDouble()).coerceIn(0.0, 1.0).toFloat()
+                            if (value - progress > 0.004f) scope.launch { progress = value }
+                        }
+                        done += file.expectedBytes
+                    }
+                    if (!isReadyDir(d)) throw VoiceException("模型文件不完整，请重试下载")
+                }
+            }
+            downloading = false
+            result.onSuccess {
+                progress = 1f
+                revision++
+            }.onFailure { e ->
+                error = e.message?.take(120) ?: "X-ASR 模型下载失败"
+            }
+        }
+    }
+
+    /** 从用户选择的 zip 离线包导入 X-ASR；包内文件可以在根目录，也可以在某个文件夹里。 */
+    fun startImport(context: Context, uri: Uri) {
+        if (downloading || isReady(context)) return
+        val appContext = context.applicationContext
+        downloading = true
+        importing = true
+        progress = 0f
+        error = null
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val staging = File(appContext.noBackupFilesDir, "voice/xasr-import")
+                    runCatching { staging.deleteRecursively() }
+                    staging.mkdirs()
+                    val totalBytes = FILES.sumOf { it.expectedBytes }
+                    var copiedTotal = 0L
+                    try {
+                        val input = appContext.contentResolver.openInputStream(uri)
+                            ?: throw VoiceException("无法读取离线包")
+                        input.use { raw ->
+                            ZipInputStream(BufferedInputStream(raw)).use { zip ->
+                                var entry = zip.nextEntry
+                                while (entry != null) {
+                                    val name = entry.name.replace('\\', '/').substringAfterLast('/')
+                                    val spec = FILES.firstOrNull { it.name == name }
+                                    if (!entry.isDirectory && spec != null) {
+                                        val target = File(staging, name)
+                                        target.outputStream().use { out ->
+                                            val buf = ByteArray(64 * 1024)
+                                            while (true) {
+                                                val n = zip.read(buf)
+                                                if (n < 0) break
+                                                out.write(buf, 0, n)
+                                                copiedTotal += n
+                                                val value = (copiedTotal.toDouble() / totalBytes.toDouble())
+                                                    .coerceIn(0.0, 1.0).toFloat()
+                                                if (value - progress > 0.004f) scope.launch { progress = value }
+                                            }
+                                        }
+                                        if (target.length() < spec.expectedBytes * 95 / 100) {
+                                            throw VoiceException("离线包里的 $name 不完整")
+                                        }
+                                    }
+                                    zip.closeEntry()
+                                    entry = zip.nextEntry
+                                }
+                            }
+                        }
+                        if (!isReadyDir(staging)) throw VoiceException("离线包缺少 X-ASR 模型文件")
+                        val d = dir(appContext)
+                        d.mkdirs()
+                        for (spec in FILES) {
+                            val src = File(staging, spec.name)
+                            val dst = File(d, spec.name)
+                            if (dst.exists()) dst.delete()
+                            if (!src.renameTo(dst)) {
+                                src.copyTo(dst, overwrite = true)
+                                src.delete()
+                            }
+                        }
+                        if (!isReadyDir(d)) throw VoiceException("X-ASR 模型文件不完整，请重试导入")
+                    } finally {
+                        runCatching { staging.deleteRecursively() }
+                    }
+                }
+            }
+            downloading = false
+            importing = false
+            result.onSuccess {
+                progress = 1f
+                revision++
+            }.onFailure { e ->
+                error = e.message?.take(120) ?: "X-ASR 离线包导入失败"
+            }
+        }
     }
 }
 

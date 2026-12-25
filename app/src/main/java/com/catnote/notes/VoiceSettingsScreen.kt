@@ -1,5 +1,7 @@
 package com.catnote.notes
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import ui.feice.mochi.basic.MochiBarButton
 import ui.feice.mochi.basic.MochiButton
+import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiListTextFieldRow
 import ui.feice.mochi.basic.MochiProgressBar
 import ui.feice.mochi.basic.MochiSearchBar
@@ -30,7 +33,7 @@ import ui.feice.mochi.navigation.MochiCompactTitleScaffold
 import ui.feice.mochi.navigation.MochiNavigator
 import ui.feice.mochi.theme.MochiTheme
 
-/** 设置 › 语音：字幕识别方式、独立的 AI 语音配置、离线 SenseVoice 下载。 */
+/** 设置 › 语音：字幕识别方式、独立的 AI 语音配置、离线 SenseVoice / X-ASR 下载。 */
 @Composable
 fun VoiceSettingsScreen(
     nav: MochiNavigator,
@@ -44,6 +47,15 @@ fun VoiceSettingsScreen(
     val downloadError = VoiceModelStore.error
     val revision = VoiceModelStore.revision
     val ready = remember(revision) { VoiceModelStore.isReady(context) }
+    val xasrDownloading = XAsrModelStore.downloading
+    val xasrImporting = XAsrModelStore.importing
+    val xasrProgress = XAsrModelStore.progress
+    val xasrError = XAsrModelStore.error
+    val xasrRevision = XAsrModelStore.revision
+    val xasrReady = remember(xasrRevision) { XAsrModelStore.isReady(context) }
+    val xasrPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) XAsrModelStore.startImport(context, uri)
+    }
     val cs = MochiTheme.colorScheme
     val ts = MochiTheme.textStyles
 
@@ -69,6 +81,12 @@ fun VoiceSettingsScreen(
                 subtitle = "SenseVoice 本机生成字幕，不联网",
                 checked = draft.mode == VoiceMode.OFFLINE,
                 onClick = { draft.mode = VoiceMode.OFFLINE },
+            )
+            MochiListRow(
+                title = "离线 X-ASR",
+                subtitle = "X-ASR 中英双语、自动标点，本机生成字幕，不联网",
+                checked = draft.mode == VoiceMode.XASR,
+                onClick = { draft.mode = VoiceMode.XASR },
             )
             MochiListRow(
                 title = "系统语音",
@@ -181,6 +199,77 @@ fun VoiceSettingsScreen(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "SenseVoice Small · FunAudioLLM 模型；离线推理运行时由 sherpa-onnx 提供。",
+                    style = ts.labelSmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+            MochiListRow(
+                title = "X-ASR 中英（带标点）",
+                subtitle = "离线识别 · 约 176MB",
+                leading = { MochiLucideIcon("download") },
+                value = when {
+                    xasrReady -> "已就绪"
+                    xasrDownloading -> "${(xasrProgress * 100).toInt()}%"
+                    else -> "未下载"
+                },
+            )
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = MochiListDefaults.TextRowPadding)
+                    .padding(vertical = 8.dp),
+            ) {
+                if (xasrDownloading) {
+                    MochiProgressBar(progress = xasrProgress, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (xasrImporting) {
+                            "正在导入离线包，离开这个页面也会继续。"
+                        } else {
+                            "正在下载 X-ASR 模型，离开这个页面也会继续。"
+                        },
+                        style = ts.subhead,
+                        color = cs.onSurfaceVariant,
+                    )
+                } else if (xasrReady) {
+                    Text(
+                        "X-ASR 模型已就绪。在「字幕识别方式」里选择「离线 X-ASR」，录音时不再联网。",
+                        style = ts.subhead,
+                        color = cs.onSurfaceVariant,
+                    )
+                } else {
+                    if (xasrError != null) {
+                        Text(
+                            "下载 / 导入失败：$xasrError",
+                            style = ts.subhead,
+                            color = cs.error,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    Text(
+                        "需要约 176MB 存储空间；可以点下面直接下载，或导入提前准备好的 X-ASR 离线包（zip）。",
+                        style = ts.subhead,
+                        color = cs.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    MochiButton(
+                        onClick = { XAsrModelStore.startDownload(context) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (xasrError != null) "重试下载 X-ASR" else "下载 X-ASR 模型")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    MochiButton(
+                        onClick = { xasrPicker.launch(arrayOf("*/*")) },
+                        style = MochiButtonStyle.Outlined,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("导入本地 X-ASR 离线包")
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "X-ASR 中英双语 · 自动标点 · sherpa-onnx int8 模型；离线推理运行时由 sherpa-onnx 提供。",
                     style = ts.labelSmall,
                     color = cs.onSurfaceVariant,
                 )
